@@ -177,7 +177,13 @@ class WebDAVService:
 		return await self._upload_to(path, remote)
 
 	async def promote(self, remote_path: str) -> WebDAVResult:
-		"""把临时区文件 MOVE 到长期区（只改路径，不重传字节）。"""
+		"""把临时区文件 MOVE 到长期区（只改路径，不重传字节）。
+
+		先探测再操作：
+		  - 临时区存在 → MOVE（目标同名直接覆盖）；
+		  - 临时区不存在、长期区已有 → 视为已转正，不再 MOVE；
+		  - 两者都不存在 → ``ok=False``，交给上层 get_file 兜底。
+		"""
 		self._require_config()
 		if not remote_path:
 			return WebDAVResult(False, "", "缺少临时区路径")
@@ -188,6 +194,10 @@ class WebDAVService:
 
 		try:
 			async with self._client() as client:
+				if not await client.exists(remote_path):
+					if await client.exists(target):
+						return WebDAVResult(True, target, "已转正")
+					return WebDAVResult(False, target, "临时文件不存在")
 				await client.move(remote_path, target)
 		except Exception as error:
 			logger.warning(
@@ -197,13 +207,15 @@ class WebDAVService:
 		return WebDAVResult(True, target)
 
 	async def discard(self, remote_path: str) -> WebDAVResult:
-		"""删除临时区文件；已经不存在也算成功（幂等）。"""
+		"""删除临时区文件；先探测存在性，已经不存在也算成功（幂等）。"""
 		self._require_config()
 		if not remote_path:
 			return WebDAVResult(False, "", "缺少临时区路径")
 
 		try:
 			async with self._client() as client:
+				if not await client.exists(remote_path):
+					return WebDAVResult(True, remote_path, "已不存在")
 				removed = await client.delete(remote_path)
 		except Exception as error:
 			logger.warning(

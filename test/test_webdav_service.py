@@ -32,6 +32,7 @@ class FakeClient:
 		self.move_fail = False
 		self.moves: list[tuple[str, str]] = []
 		self.deletes: list[str] = []
+		self.existed: list[str] = []
 		self.entries: dict[str, list[WebDAVEntry]] = {}
 
 	async def upload(self, source: str | Path, remote: str) -> int:
@@ -48,6 +49,10 @@ class FakeClient:
 			raise OSError("404 not found")
 		self.store[destination] = self.store.pop(remote)
 		self.moves.append((remote, destination))
+
+	async def exists(self, remote: str) -> bool:
+		self.existed.append(remote)
+		return remote in self.store
 
 	async def delete(self, remote: str) -> bool:
 		self.deletes.append(remote)
@@ -172,19 +177,47 @@ def test_upload_pending_then_promote(tmp_path: Path) -> None:
 
 
 def test_promote_failure_is_reported(tmp_path: Path) -> None:
-	service, _, clients = make_service(WebDAVConfig(
+	service, store, clients = make_service(WebDAVConfig(
 		base_url="https://dav.example.com/dav", root="兽人小说"))
+	pending = "兽人小说/待确认/2026/11/a.txt"
+	store[pending] = b"x"
 	clients[0].move_fail = True
 
-	result = run(service.promote("兽人小说/待确认/2026/11/a.txt"))
+	result = run(service.promote(pending))
 
 	assert result.ok is False
 	assert "404" in result.detail
 	assert result.remote_path == "兽人小说/小说/2026/11/a.txt"
 
 
+def test_promote_skips_move_when_already_official() -> None:
+	"""临时区已清理但长期区已有：说明此前已转正，不再 MOVE、也不再上传。"""
+	service, store, clients = make_service(WebDAVConfig(
+		base_url="https://dav.example.com/dav", root="兽人小说"))
+	target = "兽人小说/小说/2026/11/a.txt"
+	store[target] = b"x"
+
+	result = run(service.promote("兽人小说/待确认/2026/11/a.txt"))
+
+	assert result.ok is True
+	assert result.remote_path == target
+	assert clients[0].moves == []
+
+
+def test_promote_reports_missing_when_both_absent() -> None:
+	"""两边都没有：返回失败，交给上层 get_file 兜底。"""
+	service, _store, clients = make_service(WebDAVConfig(
+		base_url="https://dav.example.com/dav", root="兽人小说"))
+
+	result = run(service.promote("兽人小说/待确认/2026/11/a.txt"))
+
+	assert result.ok is False
+	assert "临时文件不存在" in result.detail
+	assert clients[0].moves == []
+
+
 def test_discard_removes_pending_and_is_idempotent() -> None:
-	service, store, _ = make_service(WebDAVConfig(
+	service, store, clients = make_service(WebDAVConfig(
 		base_url="https://dav.example.com/dav", root="兽人小说"))
 	pending = "兽人小说/待确认/2026/11/a.txt"
 	store[pending] = b"x"
@@ -195,6 +228,8 @@ def test_discard_removes_pending_and_is_idempotent() -> None:
 	assert first.ok is True
 	assert second.ok is True
 	assert pending not in store
+	# 第二次已不存在，不再发 DELETE
+	assert clients[0].deletes == [pending]
 
 
 def test_cleanup_pending_deletes_only_expired() -> None:

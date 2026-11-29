@@ -420,6 +420,7 @@ class WebDAVClient:
 		"""服务端 MOVE（不重传字节）；源或目标为空直接拒绝。
 
 		固定 ``Overwrite: T``：同名文件直接覆盖，避免重复分享时 412。
+		调用方应先用 ``exists()`` 探测源文件，避免无意义的 404。
 		"""
 		target = join_path(remote)
 		dest = join_path(destination)
@@ -430,8 +431,28 @@ class WebDAVClient:
 			headers={"Destination": self._url(dest), "Overwrite": "T"},
 		)
 
+	async def exists(self, remote: str) -> bool:
+		"""远端文件是否存在：PROPFIND Depth 0，404 视为不存在。"""
+		target = join_path(remote)
+		if not target:
+			return False
+		try:
+			await self._request(
+				"PROPFIND", target,
+				headers={"Depth": "0", "Content-Type": "application/xml"},
+				data=PROPFIND_BODY,
+			)
+		except WebDAVStatusError as error:
+			if error.status == 404:
+				return False
+			raise
+		return True
+
 	async def delete(self, remote: str) -> bool:
-		"""删除远端文件；404 视为已经不存在，返回 False，不抛异常。"""
+		"""删除远端文件；404 视为已经不存在，返回 False，不抛异常。
+
+		调用方应先用 ``exists()`` 探测，避免把一次注定 404 的 DELETE 发出去。
+		"""
 		target = join_path(remote)
 		if not target:
 			return False

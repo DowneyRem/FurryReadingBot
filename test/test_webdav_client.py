@@ -217,13 +217,19 @@ def test_client_move_delete_and_modified(tmp_path: Path) -> None:
 			entries = await client.list("兽人小说/待确认/2026/11")
 			assert [entry.path for entry in entries] == [pending]
 			assert entries[0].modified is not None
+			assert await client.exists(pending) is True
+			assert await client.exists(
+				"兽人小说/待确认/2026/11/missing.txt") is False
 
 			await client.move(pending, official)
 			assert pending not in fake.files
 			assert fake.files["/dav/" + official] == "正文".encode()
+			assert await client.exists(pending) is False
+			assert await client.exists(official) is True
 
 			assert await client.delete(official) is True
 			assert await client.delete(official) is False  # 已经不存在
+			assert await client.exists(official) is False
 		finally:
 			await client.close()
 			await runner.cleanup()
