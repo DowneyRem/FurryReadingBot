@@ -86,6 +86,8 @@ async def export(
 	client_factory=WebDAVClient,
 ) -> ExportResult:
 	"""下载指定年份/半年的文件，按半年（或全年）打包。"""
+	from config import WEBDAV_OFFICIAL_DIR
+
 	cfg = config if config is not None else build_config()
 	if cfg is None:
 		raise RuntimeError("未配置 WEBDAV_BASEURL，先在 .env 里配置网盘")
@@ -106,7 +108,8 @@ async def export(
 	failed: list[str] = []
 	try:
 		for month in month_range(half):
-			month_path = cfg.remote(f"{year:04d}", f"{month:02d}")
+			month_path = cfg.remote(
+				f"{year:04d}", f"{month:02d}", category=WEBDAV_OFFICIAL_DIR)
 			entries = await client.list(month_path)
 			for entry in entries:
 				if entry.is_dir:

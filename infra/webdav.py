@@ -1,9 +1,12 @@
-"""WebDAV 异步客户端（单网盘）：PROPFIND / MKCOL / PUT / GET。
+"""WebDAV 异步客户端（单网盘）：PROPFIND / MKCOL / PUT / GET / MOVE / DELETE。
 
 只覆盖本项目用到的两条链路：
 
-  - Bot 分享成功后上传：``upload()`` + 逐级 ``makedirs()``；
+  - Bot 下载后暂存、确认分享后转正：``upload()`` + ``move()`` + ``delete()``；
   - 本地导出年度/半年度合集：``list()`` + ``download()``。
+
+临时区（未确认分享）里的文件由 ``list()`` 读 ``getlastmodified`` 判断是否过期，
+过期后 ``delete()``；确认分享只做服务端 ``MOVE``，不重新传字节。
 
 请求细节：
   - 连接失败、429、5xx 自动退避重试；
@@ -21,6 +24,8 @@ import logging
 import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlsplit
 
@@ -43,6 +48,7 @@ PROPFIND_BODY = (
 	'<?xml version="1.0" encoding="utf-8"?>'
 	'<d:propfind xmlns:d="DAV:"><d:prop>'
 	"<d:resourcetype/>"
+	"<d:getlastmodified/>"
 	"</d:prop></d:propfind>"
 ).encode("utf-8")
 
@@ -102,9 +108,12 @@ class WebDAVConfig:
 	username: str = ""
 	password: str = ""
 
-	def remote(self, *parts: str) -> str:
-		"""业务路径：``root/小说/年/月/文件名``，空段自动跳过。"""
-		return join_path(self.root, "小说", *parts)
+	def remote(self, *parts: str, category: str) -> str:
+		"""业务路径：``root/category/年/月/文件名``，空段自动跳过。
+
+		``category`` 必须由调用方给出（长期区 / 临时区），infra 不硬编码业务目录名。
+		"""
+		return join_path(self.root, category, *parts)
 
 
 @dataclass(frozen=True)
@@ -113,6 +122,8 @@ class WebDAVEntry:
 
 	path: str
 	is_dir: bool = False
+	# 临时区清理要用：PROPFIND 的 getlastmodified（解析失败 / 缺失为 None）
+	modified: datetime | None = None
 
 
 def join_path(*parts: str | None) -> str:
@@ -140,7 +151,8 @@ def _local(tag: str) -> str:
 
 
 def _child_text(node: ET.Element, name: str) -> str:
-	for child in node:
+	"""递归取第一个同名子节点文本：PROPFIND 的 prop 在 propstat 里面。"""
+	for child in node.iter():
 		if _local(child.tag) == name:
 			return (child.text or "").strip()
 	return ""
@@ -152,6 +164,16 @@ def _is_collection(response: ET.Element) -> bool:
 			continue
 		return any(_local(child.tag) == "collection" for child in node)
 	return False
+
+
+def _parse_modified(text: str) -> datetime | None:
+	"""RFC 1123 的 ``getlastmodified`` → 带时区 datetime；缺失 / 非法返回 None。"""
+	if not text:
+		return None
+	try:
+		return parsedate_to_datetime(text)
+	except (TypeError, ValueError):
+		return None
 
 
 def parse_entries(
@@ -187,6 +209,7 @@ def parse_entries(
 		entries.append(WebDAVEntry(
 			path=relative,
 			is_dir=_is_collection(response),
+			modified=_parse_modified(_child_text(response, "getlastmodified")),
 		))
 
 	entries.sort(key=lambda entry: (not entry.is_dir, entry.path.casefold()))
@@ -392,6 +415,33 @@ class WebDAVClient:
 			if attempt < RETRY_ATTEMPTS:
 				await asyncio.sleep(RETRY_DELAY * attempt)
 		raise WebDAVConnectionError("GET", target, status)
+
+	async def move(self, remote: str, destination: str) -> None:
+		"""服务端 MOVE（不重传字节）；源或目标为空直接拒绝。
+
+		固定 ``Overwrite: T``：同名文件直接覆盖，避免重复分享时 412。
+		"""
+		target = join_path(remote)
+		dest = join_path(destination)
+		if not target or not dest:
+			raise ValueError("MOVE 需要源路径与目标路径")
+		await self._request(
+			"MOVE", target,
+			headers={"Destination": self._url(dest), "Overwrite": "T"},
+		)
+
+	async def delete(self, remote: str) -> bool:
+		"""删除远端文件；404 视为已经不存在，返回 False，不抛异常。"""
+		target = join_path(remote)
+		if not target:
+			return False
+		try:
+			await self._request("DELETE", target)
+		except WebDAVStatusError as error:
+			if error.status == 404:
+				return False
+			raise
+		return True
 
 	async def list(self, path: str = "") -> list[WebDAVEntry]:
 		"""列目录（Depth 1）；目录不存在返回空列表。"""

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 import pytest
 from aiohttp import web
@@ -61,6 +63,8 @@ class FakeDAV:
 	def __init__(self) -> None:
 		self.files: dict[str, bytes] = {}
 		self.dirs: set[str] = {"/dav"}
+		# 路径 → 最后修改时间（PROPFIND 的 getlastmodified）
+		self.mtimes: dict[str, datetime] = {}
 		self.redirect_uploads = False
 
 	async def handler(self, request: web.Request) -> web.StreamResponse:
@@ -80,7 +84,24 @@ class FakeDAV:
 				return web.Response(
 					status=302, headers={"Location": "/dav/elsewhere"})
 			self.files[path] = await request.read()
+			self.mtimes[path] = datetime.now(timezone.utc)
 			return web.Response(status=201)
+		if request.method == "MOVE":
+			destination = unquote(urlsplit(request.headers["Destination"]).path).rstrip("/")
+			if path not in self.files:
+				return web.Response(status=404)
+			if destination in self.files and request.headers.get("Overwrite", "T") == "F":
+				return web.Response(status=412)
+			self.files[destination] = self.files.pop(path)
+			self.mtimes[destination] = self.mtimes.pop(
+				path, datetime.now(timezone.utc))
+			return web.Response(status=201)
+		if request.method == "DELETE":
+			if path not in self.files:
+				return web.Response(status=404)
+			del self.files[path]
+			self.mtimes.pop(path, None)
+			return web.Response(status=204)
 		if request.method == "GET":
 			if path not in self.files:
 				return web.Response(status=404)
@@ -108,6 +129,12 @@ class FakeDAV:
 			kind = (
 				"<d:resourcetype><d:collection/></d:resourcetype>"
 				if is_dir else "<d:resourcetype/>")
+			modified = self.mtimes.get(item)
+			if modified is not None:
+				kind += (
+					"<d:getlastmodified>"
+					f"{format_datetime(modified, usegmt=True)}"
+					"</d:getlastmodified>")
 			parts.append(
 				f"<d:response><d:href>{quote(item)}</d:href><d:propstat><d:prop>"
 				f"{kind}"
@@ -159,6 +186,44 @@ def test_client_roundtrip_against_fake_server(tmp_path: Path) -> None:
 			with pytest.raises(WebDAVStatusError):
 				await client.upload(source, "兽人小说/redirected.txt")
 			assert "/dav/兽人小说/redirected.txt" not in fake.files
+		finally:
+			await client.close()
+			await runner.cleanup()
+
+	asyncio.run(run())
+
+
+def test_client_move_delete_and_modified(tmp_path: Path) -> None:
+	"""MOVE 不重传字节、DELETE 幂等，list 能拿到 getlastmodified。"""
+	async def run() -> None:
+		fake = FakeDAV()
+		app = web.Application()
+		app.router.add_route("*", "/dav{tail:.*}", fake.handler)
+		runner = web.AppRunner(app)
+		await runner.setup()
+		site = web.TCPSite(runner, "127.0.0.1", 0)
+		await site.start()
+		port = runner.addresses[0][1]
+		config = WebDAVConfig(
+			base_url=f"http://127.0.0.1:{port}/dav/", root="兽人小说")
+		client = WebDAVClient(config, timeout=5)
+		try:
+			source = tmp_path / "a.txt"
+			source.write_text("正文", encoding="utf-8")
+			pending = "兽人小说/待确认/2026/11/a.txt"
+			official = "兽人小说/小说/2026/11/a.txt"
+			await client.upload(source, pending)
+
+			entries = await client.list("兽人小说/待确认/2026/11")
+			assert [entry.path for entry in entries] == [pending]
+			assert entries[0].modified is not None
+
+			await client.move(pending, official)
+			assert pending not in fake.files
+			assert fake.files["/dav/" + official] == "正文".encode()
+
+			assert await client.delete(official) is True
+			assert await client.delete(official) is False  # 已经不存在
 		finally:
 			await client.close()
 			await runner.cleanup()
