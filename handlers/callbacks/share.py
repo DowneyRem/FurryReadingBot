@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -14,9 +15,10 @@ from telegram.ext import ContextTypes
 from handlers.callbacks.download import forbidden_text
 from handlers.callbacks.review import close_transit_message, ensure_transit_admin
 from handlers.telegram import reply, upload_file
+from infra.files import remove_file, safe_filename
 from keyboards import check_furry_keyboard, import_to_legado_keyboard
 from policy.author import AuthorPolicy
-from services import ShareRequest, ShareResult, ShareService
+from services import ShareRequest, ShareResult, ShareService, WebDAVService
 from services.share_service import TRANSIT_NOTICE
 from sources import resolve_source
 from storage.file_cache import FileCacheStore, get_file_cache
@@ -26,6 +28,75 @@ from utils.time import format_remaining
 
 
 logger = logging.getLogger(__name__)
+
+# 分享归档的临时目录：files/ 已在 .gitignore 里，上传后单文件删除
+ARCHIVE_DIR = Path(__file__).resolve().parents[2] / "files" / "webdav"
+
+
+async def archive_file(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	file_id: str,
+	filename: str,
+	item_id: str,
+) -> None:
+	"""把已分享的 txt 从 Telegram 取回并上传 WebDAV。
+
+	项目是「即传即删」，分享时本地文件已经删了，所以只能按 ``file_id``
+	取回一次；失败不影响已经完成的分享，只单独提示。
+	未配置 WebDAV 时直接跳过。
+	"""
+	if not file_id:
+		return
+	target: Path | None = None
+	try:
+		service = WebDAVService()
+		if not service.enabled:
+			return
+		ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+		target = ARCHIVE_DIR / safe_filename(
+			filename or f"{item_id}.txt", max_len=120)
+		tg_file = await context.bot.get_file(file_id)
+		await tg_file.download_to_drive(custom_path=target)
+		result = await service.upload(target)
+		if not result.ok:
+			raise RuntimeError(result.detail or "上传失败")
+		logger.info("WebDAV 归档完成：%s", result.remote_path)
+	except Exception as error:
+		logger.warning("WebDAV 归档失败 %s：%s", file_id, error, exc_info=True)
+		try:
+			await reply(
+				update, context,
+				f"⚠️ 已分享，但 WebDAV 归档失败：{error}", delete_after=10)
+		except Exception:
+			logger.warning("提示 WebDAV 归档失败时出错", exc_info=True)
+	finally:
+		if target is not None:
+			await remove_file(target)
+
+
+def schedule_archive(
+	update: Update,
+	context,
+	*,
+	file_id: str,
+	filename: str,
+	item_id: str,
+) -> None:
+	"""把一次归档放到后台，不阻塞分享回执。
+
+	没有 ``application``（例如单测的 fake context）时直接跳过。
+	"""
+	application = getattr(context, "application", None)
+	if application is None or not file_id:
+		return
+	application.create_task(archive_file(
+		update, context,
+		file_id=file_id,
+		filename=filename,
+		item_id=item_id,
+	))
 
 
 def format_channels(channels: tuple[str, ...]) -> str:
@@ -109,6 +180,15 @@ async def share(
 	if result.status == "failed":
 		await reply(update, context, "分享失败，请稍后重试")
 		return None
+	# 只在正式分享后归档；中转卡片等核验放行时再归档（见 cfy）
+	artifact = result.artifact
+	if not result.transit and artifact is not None and artifact.file_type == "txt":
+		schedule_archive(
+			update, context,
+			file_id=artifact.file_id or "",
+			filename=artifact.filename or "",
+			item_id=artifact.item_id,
+		)
 	return result
 
 
@@ -256,6 +336,14 @@ async def share_transit_approve(
 		await close_transit_message(
 			update, context, "转发到兽人小说频道失败，请稍后重试")
 		return
+
+	# 中转放行后也是正式分享：后台补一次 WebDAV 归档
+	schedule_archive(
+		update, context,
+		file_id=cached.file_id or "",
+		filename=cached.file_name or f"{item_id}.txt",
+		item_id=item_id,
+	)
 
 	# 正式频道 / 群组的消息都要进分享记录，作者下架时才删得到
 	get_share_records().record(
