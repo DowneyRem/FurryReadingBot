@@ -1,0 +1,412 @@
+"""WebDAV 异步客户端（单网盘）：PROPFIND / MKCOL / PUT / GET。
+
+只覆盖本项目用到的两条链路：
+
+  - Bot 分享成功后上传：``upload()`` + 逐级 ``makedirs()``；
+  - 本地导出年度/半年度合集：``list()`` + ``download()``。
+
+请求细节：
+  - 连接失败、429、5xx 自动退避重试；
+  - 目录请求补尾斜杠，避免 301 被 aiohttp 改成 GET；
+  - 上传禁止跟随重定向，避免 PUT 变 GET 造成「假成功」；
+  - ``join_path()`` 过滤 ``.`` / ``..``，防止跳出业务根目录。
+
+本模块不 import 上层，也不包含 Telegram / 归档策略。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote, unquote, urlsplit
+
+import aiofiles
+import aiohttp
+
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TIMEOUT = 60
+CONNECT_TIMEOUT = 15
+# 最低传输速度（字节/秒），用来给大文件算总超时
+MIN_SPEED = 20 * 1024
+RETRY_ATTEMPTS = 3
+RETRY_DELAY = 1.0
+# 服务器忙 / 暂时不可用；PUT 幂等，可安全重试
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+PROPFIND_BODY = (
+	'<?xml version="1.0" encoding="utf-8"?>'
+	'<d:propfind xmlns:d="DAV:"><d:prop>'
+	"<d:resourcetype/>"
+	"</d:prop></d:propfind>"
+).encode("utf-8")
+
+
+class WebDAVError(Exception):
+	"""WebDAV 操作失败的基类；``status`` 为 None 表示没拿到响应。"""
+
+	def __init__(
+		self, message: str, *, path: str = "", status: int | None = None
+	) -> None:
+		self.path = path
+		self.status = status
+		super().__init__(message)
+
+
+class WebDAVStatusError(WebDAVError):
+	"""服务器返回了非预期状态码。"""
+
+	def __init__(
+		self, method: str, path: str, status: int, body: bytes | str = ""
+	) -> None:
+		detail = _brief(body)
+		super().__init__(
+			f"WebDAV {method} {path or '/'} 返回 {status}{detail}",
+			path=path,
+			status=status,
+		)
+
+
+class WebDAVConnectionError(WebDAVError):
+	"""连接失败 / 超时，服务端没有给出可用响应。"""
+
+	def __init__(self, method: str, path: str, error: object | None = None) -> None:
+		super().__init__(
+			f"WebDAV {method} {path or '/'} 连接失败：{error or '无响应'}",
+			path=path,
+		)
+
+
+def _brief(body: bytes | str, limit: int = 200) -> str:
+	"""把响应体压成一行短文本塞进异常消息；没有内容就不加尾巴。"""
+	text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)
+	text = " ".join(text.split())
+	return f"：{text[:limit]}" if text else ""
+
+
+@dataclass(frozen=True)
+class WebDAVConfig:
+	"""单个 WebDAV 服务；``root`` 是网盘内的业务根目录。
+
+	``root`` 必填：业务根目录的唯一来源是 ``config.WEBDAV_ROOT``，
+	infra 不硬编码「兽人小说」这类业务名。
+	"""
+
+	base_url: str
+	root: str
+	username: str = ""
+	password: str = ""
+
+	def remote(self, *parts: str) -> str:
+		"""业务路径：``root/小说/年/月/文件名``，空段自动跳过。"""
+		return join_path(self.root, "小说", *parts)
+
+
+@dataclass(frozen=True)
+class WebDAVEntry:
+	"""目录列表里的一项。"""
+
+	path: str
+	is_dir: bool = False
+
+
+def join_path(*parts: str | None) -> str:
+	"""拼接远端路径：合并斜杠、去掉首尾斜杠，空段自动跳过。"""
+	segments: list[str] = []
+	for part in parts:
+		if not part:
+			continue
+		for piece in str(part).replace("\\", "/").split("/"):
+			piece = piece.strip()
+			# 拒绝 . / .. 段：命令直接吃用户输入，不能让它跳出业务根目录
+			if piece and piece not in (".", ".."):
+				segments.append(piece)
+	return "/".join(segments)
+
+
+def _quote_path(path: str) -> str:
+	"""路径转 URL：保留 ``/`` 分段与已编码的 ``%``。"""
+	return quote(path, safe="/%")
+
+
+def _local(tag: str) -> str:
+	"""XML 标签的本地名（去掉命名空间），兼容各家网盘的前缀差异。"""
+	return tag.rsplit("}", 1)[-1].lower()
+
+
+def _child_text(node: ET.Element, name: str) -> str:
+	for child in node:
+		if _local(child.tag) == name:
+			return (child.text or "").strip()
+	return ""
+
+
+def _is_collection(response: ET.Element) -> bool:
+	for node in response.iter():
+		if _local(node.tag) != "resourcetype":
+			continue
+		return any(_local(child.tag) == "collection" for child in node)
+	return False
+
+
+def parse_entries(
+	body: bytes, *, href_prefix: str = "", base_path: str = ""
+) -> list[WebDAVEntry]:
+	"""解析 PROPFIND 的 207 响应，返回相对 baseurl 的目录项。
+
+	``href_prefix`` 是 baseurl 自带的路径（如坚果云 ``/dav``）；
+	``base_path`` 是本次查询的目录（用于剔除「自身」这一项）。
+	"""
+	try:
+		root = ET.fromstring(body)
+	except ET.ParseError as error:
+		raise WebDAVError(f"无法解析 PROPFIND 响应：{error}") from error
+
+	prefix = "/" + href_prefix.strip("/") if href_prefix.strip("/") else ""
+	base = join_path(base_path)
+	entries: list[WebDAVEntry] = []
+
+	for response in root.iter():
+		if _local(response.tag) != "response":
+			continue
+		href = _child_text(response, "href")
+		if not href:
+			continue
+		# href 可能是绝对 URL，也可能只是路径；统一解成「相对 baseurl 的路径」
+		path = unquote(urlsplit(href).path) if "://" in href else unquote(href)
+		if prefix and path.startswith(prefix):
+			path = path[len(prefix):]
+		relative = join_path(path)
+		if not relative or relative == base:
+			continue
+		entries.append(WebDAVEntry(
+			path=relative,
+			is_dir=_is_collection(response),
+		))
+
+	entries.sort(key=lambda entry: (not entry.is_dir, entry.path.casefold()))
+	return entries
+
+
+class WebDAVClient:
+	"""单个 WebDAV 服务的异步客户端；实例内复用 aiohttp 会话。
+
+	远端路径一律传「相对 baseurl 的路径」，
+	例如 ``兽人小说/小说/2026/11/a.txt``。
+	"""
+
+	def __init__(
+		self,
+		config: WebDAVConfig,
+		*,
+		timeout: float = DEFAULT_TIMEOUT,
+	) -> None:
+		self.config = config
+		self._base = config.base_url.rstrip("/")
+		self._prefix = urlsplit(self._base).path
+		self._timeout = timeout
+		self._session: aiohttp.ClientSession | None = None
+
+	def _url(self, path: str = "", *, directory: bool = False) -> str:
+		"""拼完整 URL；目录补尾斜杠，避免 301 把 PROPFIND 改成 GET。"""
+		target = join_path(path)
+		url = f"{self._base}/{_quote_path(target)}" if target else self._base + "/"
+		if directory and not url.endswith("/"):
+			url += "/"
+		return url
+
+	def _session_or_create(self) -> aiohttp.ClientSession:
+		if self._session is None or self._session.closed:
+			auth = (
+				aiohttp.BasicAuth(self.config.username, self.config.password)
+				if self.config.username else None
+			)
+			self._session = aiohttp.ClientSession(
+				auth=auth,
+				timeout=aiohttp.ClientTimeout(
+					total=self._timeout, sock_connect=CONNECT_TIMEOUT),
+				headers={"User-Agent": "FurryReadingBot-WebDAV/1.0"},
+			)
+		return self._session
+
+	def _body_timeout(self, size: int = 0) -> aiohttp.ClientTimeout:
+		"""按体积放宽总超时；未知大小时只限制「多久没数据」。"""
+		total = self._timeout + size / MIN_SPEED if size else None
+		return aiohttp.ClientTimeout(
+			total=total, sock_connect=CONNECT_TIMEOUT, sock_read=self._timeout)
+
+	async def close(self) -> None:
+		"""关闭会话。"""
+		if self._session is not None and not self._session.closed:
+			await self._session.close()
+		self._session = None
+
+	async def _request(
+		self,
+		method: str,
+		path: str,
+		*,
+		headers: dict[str, str] | None = None,
+		data: bytes | None = None,
+		directory: bool = False,
+	) -> tuple[int, bytes]:
+		"""PROPFIND / MKCOL 小请求；返回 (状态码, 响应体)。"""
+		target = join_path(path)
+		status: int | None = None
+		for attempt in range(1, RETRY_ATTEMPTS + 1):
+			try:
+				# 不跟随重定向：aiohttp 会把 301/302 的 PROPFIND 改成 GET
+				async with self._session_or_create().request(
+					method, self._url(target, directory=directory),
+					headers=headers, data=data, allow_redirects=False,
+				) as response:
+					body = await response.read()
+					status = response.status
+					if status in (200, 201, 204, 207):
+						return status, body
+					if status not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS:
+						raise WebDAVStatusError(method, target, status, body)
+					logger.warning(
+						"WebDAV %s %s 返回 %s（第 %d 次），准备重试",
+						method, target, status, attempt,
+					)
+			except WebDAVError:
+				raise
+			except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+				status = None
+				logger.warning(
+					"WebDAV %s %s 失败（第 %d 次）：%s",
+					method, target, attempt, error,
+				)
+			if attempt < RETRY_ATTEMPTS:
+				await asyncio.sleep(RETRY_DELAY * attempt)
+		raise WebDAVConnectionError(method, target, status)
+
+	async def mkdir(self, path: str) -> None:
+		"""创建单层目录；已存在（405）视为成功。"""
+		target = join_path(path)
+		if not target:
+			return
+		try:
+			await self._request("MKCOL", target)
+		except WebDAVStatusError as error:
+			if error.status != 405:
+				raise
+
+	async def makedirs(self, path: str) -> None:
+		"""逐级创建目录。"""
+		target = join_path(path)
+		if not target:
+			return
+		current = ""
+		for part in target.split("/"):
+			current = f"{current}/{part}" if current else part
+			await self.mkdir(current)
+
+	async def upload(self, local: str | Path, remote: str) -> int:
+		"""PUT 本地文件到远端（自动建父目录），返回字节数。"""
+		source = Path(local)
+		if not source.is_file():
+			raise FileNotFoundError(source)
+		size = source.stat().st_size
+		target = join_path(remote)
+		parent = PurePosixPath(target).parent.as_posix()
+		await self.makedirs(parent if parent != "." else "")
+
+		timeout = self._body_timeout(size)
+		status: int | None = None
+		for attempt in range(1, RETRY_ATTEMPTS + 1):
+			try:
+				# 同步文件对象：aiohttp 会带 Content-Length 并在线程池读文件；
+				# 同时禁止跟随重定向，避免 301/302 把 PUT 改成 GET 后假成功。
+				with source.open("rb") as handle:
+					async with self._session_or_create().put(
+						self._url(target), data=handle, timeout=timeout,
+						allow_redirects=False,
+					) as response:
+						body = await response.read()
+						status = response.status
+						if status in (200, 201, 204):
+							logger.info(
+								"WebDAV 上传完成：%s → %s（%d 字节）",
+								source.name, target, size,
+							)
+							return size
+						if status not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS:
+							raise WebDAVStatusError("PUT", target, status, body)
+						logger.warning(
+							"WebDAV PUT %s 返回 %s（第 %d 次），准备重试",
+							target, status, attempt,
+						)
+			except WebDAVError:
+				raise
+			except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+				status = None
+				logger.warning(
+					"WebDAV PUT %s 失败（第 %d 次）：%s", target, attempt, error)
+			if attempt < RETRY_ATTEMPTS:
+				await asyncio.sleep(RETRY_DELAY * attempt)
+		raise WebDAVConnectionError("PUT", target, status)
+
+	async def download(self, remote: str, local: str | Path) -> Path:
+		"""GET 远端文件到本地；先写 ``.part``，完成后再改名。"""
+		target = join_path(remote)
+		destination = Path(local)
+		destination.parent.mkdir(parents=True, exist_ok=True)
+		partial = destination.with_name(destination.name + ".part")
+		status: int | None = None
+		for attempt in range(1, RETRY_ATTEMPTS + 1):
+			try:
+				# 下载允许重定向：部分网盘 302 到对象存储签名地址，仍是 GET
+				async with self._session_or_create().get(
+					self._url(target), timeout=self._body_timeout(0),
+					allow_redirects=True,
+				) as response:
+					status = response.status
+					if status != 200:
+						body = await response.read()
+						if status not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS:
+							raise WebDAVStatusError("GET", target, status, body)
+					else:
+						async with aiofiles.open(partial, "wb") as handle:
+							async for chunk in response.content.iter_chunked(64 * 1024):
+								await handle.write(chunk)
+						os.replace(partial, destination)
+						logger.info(
+							"WebDAV 下载完成：%s → %s", target, destination)
+						return destination
+			except WebDAVError:
+				raise
+			except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+				status = None
+				logger.warning(
+					"WebDAV GET %s 失败（第 %d 次）：%s", target, attempt, error)
+			finally:
+				if partial.exists():
+					partial.unlink(missing_ok=True)
+			if attempt < RETRY_ATTEMPTS:
+				await asyncio.sleep(RETRY_DELAY * attempt)
+		raise WebDAVConnectionError("GET", target, status)
+
+	async def list(self, path: str = "") -> list[WebDAVEntry]:
+		"""列目录（Depth 1）；目录不存在返回空列表。"""
+		target = join_path(path)
+		try:
+			_, body = await self._request(
+				"PROPFIND", target, directory=True,
+				headers={"Depth": "1", "Content-Type": "application/xml"},
+				data=PROPFIND_BODY,
+			)
+		except WebDAVStatusError as error:
+			if error.status == 404:
+				return []
+			raise
+		return parse_entries(
+			body, href_prefix=self._prefix, base_path=target)
+
+

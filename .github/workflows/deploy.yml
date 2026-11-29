@@ -90,6 +90,7 @@ jobs:
             #    PIXIV_COOKIE 也要走 Secret（启动必填，没配会在下一步被拦下）。
             #    SHARE_MODE / SHARE_SCORE_THRESHOLD / SHARE_COOLDOWN_DAYS / FILE_CACHE_TTL_DAYS
             #    / CONCURRENT_UPDATES 都是 config.py 里的公开常量，不走 .env。
+            #    WebDAV 归档是可选项：Secret 未配置时写成空串，服务照常启动。
             #    heredoc 用引号包裹的 'EOF'：避免 secret 里的 $ / 反引号被 shell 再展开一次。
             cat > .env <<'EOF'
             BOT_TOKEN="${{ secrets.BOT_TOKEN }}"
@@ -100,6 +101,9 @@ jobs:
             FURRY_READING_NEW_GROUP="${{ secrets.FURRY_READING_NEW_GROUP }}"
             TEST_GROUP="${{ secrets.TEST_GROUP }}"
             PIXIV_COOKIE="${{ secrets.PIXIV_COOKIE }}"
+            WEBDAV_BASEURL="${{ secrets.WEBDAV_BASEURL }}"
+            WEBDAV_USERNAME="${{ secrets.WEBDAV_USERNAME }}"
+            WEBDAV_PASSWORD="${{ secrets.WEBDAV_PASSWORD }}"
             EOF
 
             # Secret 没配时上面会写成空字符串，进程起来会直接 SystemExit，

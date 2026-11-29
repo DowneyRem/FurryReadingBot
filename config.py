@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -21,6 +23,13 @@ if not TRANSIT_CHANNEL:
 # Telegram 群组：分享时同时发这里（prod 用 FURRY_READING_NEW_GROUP，test 用 TEST_GROUP）
 FURRY_READING_NEW_GROUP = os.environ.get("FURRY_READING_NEW_GROUP", "").strip()
 TEST_GROUP = os.environ.get("TEST_GROUP", "").strip()
+
+
+# WebDAV 归档（可选）：分享成功后上传到单个网盘，路径固定为 root/小说/年/月
+WEBDAV_BASEURL = os.environ.get("WEBDAV_BASEURL", "").strip()
+WEBDAV_USERNAME = os.environ.get("WEBDAV_USERNAME", "").strip()
+WEBDAV_PASSWORD = os.environ.get("WEBDAV_PASSWORD", "").strip()
+WEBDAV_ROOT = "兽人小说"
 
 
 # 分享模式：test 只发测试频道；prod 按评分分流到正式频道
@@ -71,4 +80,11 @@ def config_errors() -> list[str]:
 	for name in required.get(SHARE_MODE, ()):
 		if not globals()[name]:
 			errors.append(f"SHARE_MODE={SHARE_MODE} 时必须配置 {name}")
+
+	# WebDAV 可选；配了就必须是能用的 http(s) 地址
+	if WEBDAV_BASEURL:
+		parsed = urlsplit(WEBDAV_BASEURL)
+		if parsed.scheme not in ("http", "https") or not parsed.netloc:
+			errors.append(
+				"WEBDAV_BASEURL 必须以 http:// 或 https:// 开头并包含域名")
 	return errors

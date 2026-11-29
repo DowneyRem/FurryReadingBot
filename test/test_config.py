@@ -57,3 +57,21 @@ def test_prod_requires_each_channel(monkeypatch) -> None:
 def test_test_mode_only_needs_test_channel(monkeypatch) -> None:
 	assert configure(
 		monkeypatch, SHARE_MODE="test", TEST_CHANNEL="-1001") == []
+
+
+def test_webdav_is_optional(monkeypatch) -> None:
+	"""不配 WEBDAV_BASEURL 时启动校验仍然通过。"""
+	assert configure(monkeypatch, WEBDAV_BASEURL="") == []
+
+
+def test_valid_webdav_baseurl_is_accepted(monkeypatch) -> None:
+	assert configure(
+		monkeypatch,
+		WEBDAV_BASEURL="https://dav.example.com/dav/",
+	) == []
+
+
+def test_invalid_webdav_baseurl_is_reported(monkeypatch) -> None:
+	errors = configure(monkeypatch, WEBDAV_BASEURL="dav.example.com")
+
+	assert any("WEBDAV_BASEURL" in error for error in errors)

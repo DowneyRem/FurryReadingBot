@@ -57,6 +57,7 @@ from services.takedown_service import (
 	TakedownResult,
 	TakedownService,
 )
+from services.webdav_service import WebDAVResult, WebDAVService
 
 __all__ = [
 	"ApplyError",
@@ -109,4 +110,7 @@ __all__ = [
 	"TakedownDelete",
 	"TakedownResult",
 	"TakedownService",
+
+	"WebDAVResult",
+	"WebDAVService",
 ]
