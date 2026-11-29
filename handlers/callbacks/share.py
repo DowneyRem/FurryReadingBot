@@ -144,6 +144,48 @@ def schedule_discard(context, **kwargs) -> None:
 	application.create_task(discard_archive(context, **kwargs))
 
 
+def schedule_promote_cached(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	kind: str,
+	item_id: str,
+	file_type: str,
+) -> None:
+	"""按缓存里的临时区路径转正（撞冷却时用：该作品此前已确认分享过）。"""
+	cache_key = FileCacheStore.make_key(kind, item_id, file_type)
+	cached = get_file_cache().get_valid(cache_key)
+	if cached is None:
+		return
+	schedule_promote(
+		update, context,
+		remote_path=str(cached.remote_path or ""),
+		file_id=cached.file_id or "",
+		filename=cached.file_name or "",
+		item_id=item_id,
+		cache_key=cache_key,
+	)
+
+
+def schedule_discard_cached(
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	kind: str,
+	item_id: str,
+	file_type: str,
+) -> None:
+	"""按缓存里的临时区路径删除副本（拒绝分享 / 作者被禁止时用）。"""
+	cache_key = FileCacheStore.make_key(kind, item_id, file_type)
+	cached = get_file_cache().get_valid(cache_key)
+	if cached is None:
+		return
+	schedule_discard(
+		context,
+		remote_path=str(cached.remote_path or ""),
+		cache_key=cache_key,
+	)
+
+
 def format_channels(channels: tuple[str, ...]) -> str:
 	"""把目标频道拼成展示文案；没配频道时给一个兜底词。"""
 	return "、".join(channels) if channels else "频道"
@@ -210,12 +252,20 @@ async def share(
 		await reply(
 			update, context,
 			f"该作品刚刚已经分享过，{format_remaining(result.remaining_seconds)}后可再次分享")
+		# 能撞到冷却，说明该作品此前已确认分享过：
+		# 按已确认处理，确保长期区有副本（临时区已过期时由 get_file 兜底）
+		schedule_promote_cached(
+			update, context,
+			kind=kind, item_id=item_id, file_type=file_type)
 		return None
 	if result.status == "cache_missing":
 		await reply(update, context, "缓存已失效，请重新下载后再分享")
 		return None
 	if result.status == "forbidden":
 		await reply(update, context, forbidden_text(result.author_status, result.author_name))
+		# 作者已禁止分享：临时区副本也不能留（DELETE 前会先探测是否存在）
+		schedule_discard_cached(
+			context, kind=kind, item_id=item_id, file_type=file_type)
 		return None
 	if result.status == "no_channel":
 		await reply(
@@ -266,16 +316,11 @@ async def share_reject(
 	parts = data.split(";")
 	if len(parts) < 3:
 		return
-	kind, item_id = parts[1], parts[2]
-	file_type = parts[3] if len(parts) > 3 else "txt"
-	cache_key = FileCacheStore.make_key(kind, item_id, file_type)
-	cached = get_file_cache().get_valid(cache_key)
-	if cached is None:
-		return
-	schedule_discard(
+	schedule_discard_cached(
 		context,
-		remote_path=str(cached.remote_path or ""),
-		cache_key=cache_key,
+		kind=parts[1],
+		item_id=parts[2],
+		file_type=parts[3] if len(parts) > 3 else "txt",
 	)
 
 
@@ -449,11 +494,8 @@ async def share_transit_reject(
 			message)
 		if cached is not None:
 			# 未通过 = 未确认：删掉 WebDAV 临时区副本
-			schedule_discard(
-				context,
-				remote_path=str(cached.remote_path or ""),
-				cache_key=cache_key,
-			)
+			schedule_discard_cached(
+				context, kind=kind, item_id=item_id, file_type="txt")
 	await close_transit_message(
 		update, context,
 		transit_receipt(

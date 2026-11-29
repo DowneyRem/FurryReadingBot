@@ -452,20 +452,81 @@ def test_discard_archive_deletes_pending_and_clears_cache(monkeypatch, tmp_path)
 
 
 def test_share_reject_schedules_discard(monkeypatch, tmp_path) -> None:
-	cache = make_cache(tmp_path, remote_path="兽人小说/待确认/2026/11/a.txt")
-	monkeypatch.setattr(share_handler, "get_file_cache", lambda: cache)
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_discard",
+		share_handler, "schedule_discard_cached",
 		lambda context, **kwargs: calls.append(kwargs))
 
 	run(share_handler.share_reject(
 		FakeUpdate(), object(), data="snn;novel;1;txt"))
 
 	assert calls == [{
-		"remote_path": "兽人小说/待确认/2026/11/a.txt",
-		"cache_key": "novel:1:txt",
+		"kind": "novel",
+		"item_id": "1",
+		"file_type": "txt",
 	}]
+
+
+def test_share_cooldown_promotes_cached_archive(monkeypatch) -> None:
+	"""撞冷却说明此前已确认分享过：按已确认处理，确保长期区有副本。"""
+	class FakeShareService:
+		async def share(self, request, *, upload):
+			return ShareResult(
+				"cooldown", remaining_seconds=3600, channels=("channel",))
+
+	monkeypatch.setattr(
+		share_handler, "ShareService", lambda: FakeShareService())
+	calls: list[dict] = []
+	monkeypatch.setattr(
+		share_handler, "schedule_promote_cached",
+		lambda update, context, **kwargs: calls.append(kwargs))
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs) -> None:
+		replies.append(text)
+
+	monkeypatch.setattr(share_handler, "reply", fake_reply)
+
+	run(share_handler.share_public(
+		FakeUpdate(), object(), data="snp;novel;1;txt"))
+
+	assert calls == [{
+		"kind": "novel",
+		"item_id": "1",
+		"file_type": "txt",
+	}]
+	assert "刚刚已经分享过" in replies[0]
+
+
+def test_share_forbidden_discards_cached_archive(monkeypatch) -> None:
+	"""作者被禁止时不是「确认分享」：临时区副本立即删除。"""
+	class FakeShareService:
+		async def share(self, request, *, upload):
+			return ShareResult(
+				"forbidden", author_status="blacklisted", author_name="作者")
+
+	monkeypatch.setattr(
+		share_handler, "ShareService", lambda: FakeShareService())
+	calls: list[dict] = []
+	monkeypatch.setattr(
+		share_handler, "schedule_discard_cached",
+		lambda context, **kwargs: calls.append(kwargs))
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs) -> None:
+		replies.append(text)
+
+	monkeypatch.setattr(share_handler, "reply", fake_reply)
+
+	run(share_handler.share_public(
+		FakeUpdate(), object(), data="snp;novel;1;txt"))
+
+	assert calls == [{
+		"kind": "novel",
+		"item_id": "1",
+		"file_type": "txt",
+	}]
+	assert "已禁止" in replies[0]
 
 
 def test_transit_approve_promotes_pending_archive(monkeypatch, tmp_path) -> None:
@@ -494,13 +555,14 @@ def test_transit_reject_discards_pending_archive(monkeypatch, tmp_path) -> None:
 		remote_path="兽人小说/待确认/2026/11/a.txt")
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_discard",
+		share_handler, "schedule_discard_cached",
 		lambda context, **kwargs: calls.append(kwargs))
 
 	run(share_handler.share_transit_reject(
 		FakeTransitUpdate(), object(), data=f"cfn;{NOVEL_LINK}"))
 
 	assert calls == [{
-		"remote_path": "兽人小说/待确认/2026/11/a.txt",
-		"cache_key": "novel:1:txt",
+		"kind": "novel",
+		"item_id": "1",
+		"file_type": "txt",
 	}]
