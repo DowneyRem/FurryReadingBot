@@ -2,6 +2,10 @@
 
 用户侧：snp / sna / snn（公开 / 私密 / 拒绝分享）。
 中转频道：cfy（放行到兽人小说频道 + 群组）/ cfn（不通过，结掉卡片）。
+
+WebDAV 两段式：下载时已把 txt 暂存到临时区（`root/待确认/…`），
+这里只负责「确认后 MOVE 到长期区」或「拒绝后删除临时文件」。
+只有确认分享的内容才会长期保存。
 """
 
 from __future__ import annotations
@@ -29,11 +33,11 @@ from utils.time import format_remaining
 
 logger = logging.getLogger(__name__)
 
-# 分享归档的临时目录：files/ 已在 .gitignore 里，上传后单文件删除
-ARCHIVE_DIR = Path(__file__).resolve().parents[2] / "files" / "webdav"
+# MOVE 失败 / 临时区已过期时，从 Telegram 取回一次再上传长期区；单文件删
+FALLBACK_DIR = Path(__file__).resolve().parents[2] / "files" / "webdav"
 
 
-async def archive_file(
+async def upload_official(
 	update: Update,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
@@ -41,11 +45,9 @@ async def archive_file(
 	filename: str,
 	item_id: str,
 ) -> None:
-	"""把已分享的 txt 从 Telegram 取回并上传 WebDAV。
+	"""兜底：从 Telegram 取回 txt 后上传长期区（临时区过期 / MOVE 失败时）。
 
-	项目是「即传即删」，分享时本地文件已经删了，所以只能按 ``file_id``
-	取回一次；失败不影响已经完成的分享，只单独提示。
-	未配置 WebDAV 时直接跳过。
+	只有确认分享才会走到这里；失败不影响已经完成的分享，只单独提示。
 	"""
 	if not file_id:
 		return
@@ -54,17 +56,18 @@ async def archive_file(
 		service = WebDAVService()
 		if not service.enabled:
 			return
-		ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-		target = ARCHIVE_DIR / safe_filename(
+		FALLBACK_DIR.mkdir(parents=True, exist_ok=True)
+		target = FALLBACK_DIR / safe_filename(
 			filename or f"{item_id}.txt", max_len=120)
 		tg_file = await context.bot.get_file(file_id)
 		await tg_file.download_to_drive(custom_path=target)
 		result = await service.upload(target)
 		if not result.ok:
 			raise RuntimeError(result.detail or "上传失败")
-		logger.info("WebDAV 归档完成：%s", result.remote_path)
+		logger.info("WebDAV 兜底归档完成：%s", result.remote_path)
 	except Exception as error:
-		logger.warning("WebDAV 归档失败 %s：%s", file_id, error, exc_info=True)
+		logger.warning(
+			"WebDAV 兜底归档失败 %s：%s", file_id, error, exc_info=True)
 		try:
 			await reply(
 				update, context,
@@ -76,27 +79,69 @@ async def archive_file(
 			await remove_file(target)
 
 
-def schedule_archive(
+async def promote_archive(
 	update: Update,
-	context,
+	context: ContextTypes.DEFAULT_TYPE,
 	*,
+	remote_path: str,
 	file_id: str,
 	filename: str,
 	item_id: str,
+	cache_key: str,
 ) -> None:
-	"""把一次归档放到后台，不阻塞分享回执。
-
-	没有 ``application``（例如单测的 fake context）时直接跳过。
-	"""
-	application = getattr(context, "application", None)
-	if application is None or not file_id:
-		return
-	application.create_task(archive_file(
+	"""确认分享：临时区文件 MOVE 到长期区；没有临时副本时 get_file 兜底。"""
+	try:
+		service = WebDAVService()
+		if not service.enabled:
+			return
+		if remote_path:
+			result = await service.promote(remote_path)
+			if result.ok:
+				logger.info("WebDAV 转正完成：%s", result.remote_path)
+				get_file_cache().clear_remote_path(cache_key)
+				return
+			logger.warning(
+				"WebDAV 转正失败，改走兜底归档：%s", result.detail)
+	except Exception:
+		logger.exception("WebDAV 转正异常 %s", remote_path)
+	await upload_official(
 		update, context,
-		file_id=file_id,
-		filename=filename,
-		item_id=item_id,
-	))
+		file_id=file_id, filename=filename, item_id=item_id)
+	get_file_cache().clear_remote_path(cache_key)
+
+
+async def discard_archive(
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	remote_path: str,
+	cache_key: str,
+) -> None:
+	"""拒绝分享：删除临时区文件（幂等），并清掉缓存里的临时路径。"""
+	try:
+		service = WebDAVService()
+		if service.enabled and remote_path:
+			result = await service.discard(remote_path)
+			if not result.ok:
+				logger.warning(
+					"WebDAV 临时文件删除失败：%s", result.detail)
+	finally:
+		get_file_cache().clear_remote_path(cache_key)
+
+
+def schedule_promote(update, context, **kwargs) -> None:
+	"""把「转正」放到后台，不阻塞分享回执；没有 application（单测）时跳过。"""
+	application = getattr(context, "application", None)
+	if application is None:
+		return
+	application.create_task(promote_archive(update, context, **kwargs))
+
+
+def schedule_discard(context, **kwargs) -> None:
+	"""把「删除临时文件」放到后台；没有 application（单测）时跳过。"""
+	application = getattr(context, "application", None)
+	if application is None:
+		return
+	application.create_task(discard_archive(context, **kwargs))
 
 
 def format_channels(channels: tuple[str, ...]) -> str:
@@ -180,14 +225,16 @@ async def share(
 	if result.status == "failed":
 		await reply(update, context, "分享失败，请稍后重试")
 		return None
-	# 只在正式分享后归档；中转卡片等核验放行时再归档（见 cfy）
+	# 确认分享：把 WebDAV 临时区文件 MOVE 到长期区；中转等 cfy 放行后再转
 	artifact = result.artifact
 	if not result.transit and artifact is not None and artifact.file_type == "txt":
-		schedule_archive(
+		schedule_promote(
 			update, context,
+			remote_path=artifact.remote_path,
 			file_id=artifact.file_id or "",
 			filename=artifact.filename or "",
 			item_id=artifact.item_id,
+			cache_key=artifact.cache_key,
 		)
 	return result
 
@@ -214,6 +261,22 @@ async def share_reject(
 	query = update.callback_query
 	if query is not None:
 		await query.edit_message_reply_markup(reply_markup=None)
+
+	# 拒绝分享 = 未确认：立刻删掉 WebDAV 临时区副本，不进入长期区
+	parts = data.split(";")
+	if len(parts) < 3:
+		return
+	kind, item_id = parts[1], parts[2]
+	file_type = parts[3] if len(parts) > 3 else "txt"
+	cache_key = FileCacheStore.make_key(kind, item_id, file_type)
+	cached = get_file_cache().get_valid(cache_key)
+	if cached is None:
+		return
+	schedule_discard(
+		context,
+		remote_path=str(cached.remote_path or ""),
+		cache_key=cache_key,
+	)
 
 
 # ----- 中转频道核验：cfy / cfn -----
@@ -337,12 +400,14 @@ async def share_transit_approve(
 			update, context, "转发到兽人小说频道失败，请稍后重试")
 		return
 
-	# 中转放行后也是正式分享：后台补一次 WebDAV 归档
-	schedule_archive(
+	# 管理员放行 = 确认分享：临时区文件转长期区；临时副本已过期则 get_file 兜底
+	schedule_promote(
 		update, context,
+		remote_path=str(cached.remote_path or ""),
 		file_id=cached.file_id or "",
 		filename=cached.file_name or f"{item_id}.txt",
 		item_id=item_id,
+		cache_key=FileCacheStore.make_key(kind, item_id, "txt"),
 	)
 
 	# 正式频道 / 群组的消息都要进分享记录，作者下架时才删得到
@@ -376,12 +441,19 @@ async def share_transit_reject(
 	message = query.message if query else None
 	if work is not None:
 		kind, item_id = work
-		cached = get_file_cache().get_valid(
-			FileCacheStore.make_key(kind, item_id, "txt"))
+		cache_key = FileCacheStore.make_key(kind, item_id, "txt")
+		cached = get_file_cache().get_valid(cache_key)
 		drop_transit_record(
 			kind, item_id,
 			str(cached.author_id or "") if cached else "",
 			message)
+		if cached is not None:
+			# 未通过 = 未确认：删掉 WebDAV 临时区副本
+			schedule_discard(
+				context,
+				remote_path=str(cached.remote_path or ""),
+				cache_key=cache_key,
+			)
 	await close_transit_message(
 		update, context,
 		transit_receipt(

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from config import WEBDAV_PENDING_UPLOAD_TIMEOUT_SECONDS
 from handlers.telegram import reply, upload_file
 from handlers.telegram.reply import delete_later
 from keyboards import down_series_keyboard, share_novel_keyboard
@@ -14,7 +18,11 @@ from services import (
 	DownloadService,
 	DownloadInvalidLinkError,
 	DownloadUnsupportedActionError,
+	WebDAVService,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 async def choose_series_format(
@@ -63,8 +71,30 @@ async def download(
 		)
 		return sent.file_id
 
+	async def archive(artifact: DownloadArtifact) -> str:
+		"""把刚生成的 txt 暂存到 WebDAV 临时区；只有确认分享后才转长期区。
+
+		zip / 作者整包没有分享按钮，不占网盘；未配置 WebDAV 或上传失败返回空，
+		分享时会退回 get_file 兜底。
+		"""
+		if artifact.file_type != "txt" or artifact.path is None:
+			return ""
+		webdav = WebDAVService()
+		if not webdav.enabled:
+			return ""
+		# 网盘慢不能拖住下载回执：超时就放弃，分享时再走 get_file 兜底
+		result = await asyncio.wait_for(
+			webdav.upload_pending(artifact.path),
+			timeout=WEBDAV_PENDING_UPLOAD_TIMEOUT_SECONDS,
+		)
+		if not result.ok:
+			logger.warning("WebDAV 临时区上传失败：%s", result.detail)
+			return ""
+		return result.remote_path
+
 	try:
-		outcome = await service.deliver(action, link, upload=send)
+		outcome = await service.deliver(
+			action, link, upload=send, archive=archive)
 	except DownloadInvalidLinkError:
 		await reply(update, context, "请发送一个有效的小说、系列或作者链接。")
 		return

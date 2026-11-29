@@ -77,6 +77,8 @@ class ShareArtifact:
 	public: bool
 	# 作品链接：分享到频道后「添加本文至书架」按钮要用
 	link: str = ""
+	# WebDAV 临时区路径：分享成功后 MOVE 到长期区（为空说明下载时没归档）
+	remote_path: str = ""
 	# True = 这次发的是中转频道；handler 据此挂核验键盘（cfy / cfn）
 	transit: bool = False
 
@@ -321,6 +323,7 @@ class ShareService:
 			caption=caption,
 			public=request.public,
 			link=link,
+			remote_path=str(cached.remote_path or ""),
 			transit=transit,
 		)
 

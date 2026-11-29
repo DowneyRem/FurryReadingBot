@@ -123,6 +123,22 @@ def test_missing_tags_read_as_empty(tmp_path) -> None:
 	assert tuple(info.tags) == ()
 
 
+def test_remote_path_persists_and_can_be_cleared(tmp_path) -> None:
+	"""临时区路径跟着 file_id 缓存：分享成功后清空，避免重复 MOVE。"""
+	path = tmp_path / "files_cache.json"
+	key = FileCacheStore.make_key("novel", "1", "txt")
+	FileCacheStore(path=path, default_ttl_days=1).set(
+		key, "FILE_ID", remote_path="兽人小说/待确认/2026/11/a.txt")
+
+	store = FileCacheStore(path=path, default_ttl_days=1)
+	info = store.get_valid(key)
+	assert info is not None
+	assert info.remote_path == "兽人小说/待确认/2026/11/a.txt"
+
+	store.clear_remote_path(key)
+	assert store.get_valid(key).remote_path == ""
+
+
 def test_zero_ttl_means_immediately_expired(tmp_path) -> None:
 	"""default_ttl_days=0 不应被 or 兜底成 config.FILE_CACHE_TTL_DAYS。"""
 	store = _store(tmp_path, default_ttl_days=0)

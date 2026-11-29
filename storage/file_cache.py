@@ -47,6 +47,8 @@ class FileCacheStore(JsonStore):
 				if isinstance(tag, str) and tag.strip()
 			),
 			score=info.get("score"),
+			# WebDAV 临时区路径（root/待确认/年/月/文件名）：确认分享后 MOVE 到长期区
+			remote_path=str(info.get("remote_path") or ""),
 			uploaded_at=str(info.get("uploaded_at") or ""),
 			expires_at=str(info.get("expires_at") or ""),
 		)
@@ -93,6 +95,7 @@ class FileCacheStore(JsonStore):
 		author_name: str = "",
 		score: float | None = None,
 		tags: Iterable[str] | None = None,
+		remote_path: str = "",
 	) -> None:
 		if not file_id:
 			return
@@ -112,9 +115,20 @@ class FileCacheStore(JsonStore):
 					if isinstance(tag, str) and tag.strip()
 				],
 				score=score,
+				remote_path=remote_path or "",
 				uploaded_at=now.strftime("%Y-%m-%dT%H:%M:%S%z"),
 				expires_at=expires.strftime("%Y-%m-%dT%H:%M:%S%z"),
 			)
+			self._persist()
+
+	def clear_remote_path(self, key: str) -> None:
+		"""把临时区路径清空：文件已转正 / 已拒绝 / 已过期，避免下次重复 MOVE。"""
+		with self._lock:
+			self._maybe_reload()
+			info = self._items.get(str(key))
+			if info is None or not info.get("remote_path"):
+				return
+			info["remote_path"] = ""
 			self._persist()
 
 

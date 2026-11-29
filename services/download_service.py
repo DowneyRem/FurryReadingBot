@@ -112,6 +112,8 @@ class DownloadArtifact:
 	tags: tuple[str, ...] = ()
 	# 推荐指数：下载时按作品统计算好，写进缓存供分享分流；作者整包为 None
 	score: float | None = None
+	# WebDAV 临时区路径（root/待确认/年/月/文件名）：命中缓存时沿用上一次上传的位置
+	remote_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,8 @@ class DownloadOutcome:
 
 # 上传适配器：发送产物并返回 Telegram 的 file_id
 UploadCallback = Callable[[DownloadArtifact], Awaitable[str]]
+# WebDAV 临时区适配器：把产物暂存到网盘，返回远端路径；未配置 / 失败返回 ""
+ArchiveCallback = Callable[[DownloadArtifact], Awaitable[str]]
 
 
 # 同一个链接同一时刻只允许一个下载任务：每次打包都有独立工作目录，不会互相写坏文件；
@@ -341,6 +345,7 @@ class DownloadService:
 				author_name=author_name,
 				tags=tuple(cached.tags or ()),
 				score=cached.score if file_type == "txt" else None,
+				remote_path=str(cached.remote_path or ""),
 			)
 
 		item = await self._fetch(target_link)
@@ -399,12 +404,18 @@ class DownloadService:
 		link: str,
 		*,
 		upload: UploadCallback,
+		archive: ArchiveCallback | None = None,
 	) -> DownloadOutcome:
-		"""准备产物 -> 调用上传适配器 -> 新上传的写入 file_id 缓存 -> 清理本地文件。"""
+		"""准备产物 -> 调用上传适配器 -> 新上传的写入 file_id 缓存 -> 清理本地文件。
+
+		``archive`` 在发给用户之后调用（WebDAV 临时区），返回远端路径写进缓存；
+		归档失败不影响下载，只记日志（分享时会退回 get_file 兜底）。
+		"""
 		# 锁覆盖「准备 + 上传」：并发的同一链接会等第一个上传完，
 		# 然后直接命中它写下的 file_id 缓存，不再重复抓取、落盘和上传。
 		async with _exclusive(link):
-			return await self._deliver(action, link, upload=upload)
+			return await self._deliver(
+				action, link, upload=upload, archive=archive)
 
 
 	async def _deliver(
@@ -413,14 +424,25 @@ class DownloadService:
 		link: str,
 		*,
 		upload: UploadCallback,
+		archive: ArchiveCallback | None = None,
 	) -> DownloadOutcome:
 		prepared = await self.prepare(action, link)
 		if isinstance(prepared, FormatChoice):
 			return DownloadOutcome(format_choice_link=prepared.link)
 
 		artifact = prepared
+		remote_path = artifact.remote_path
 		try:
 			file_id = await upload(artifact)
+			# 本地文件只在这一刻存在：发给用户后立刻暂存 WebDAV 临时区，
+			# 之后分享 / 拒绝都只操作远端路径，不再回读 Telegram。
+			if archive is not None and artifact.path is not None:
+				try:
+					remote_path = await archive(artifact) or ""
+				except Exception:
+					logger.exception(
+						"WebDAV 临时区归档失败 %s", artifact.cache_key)
+					remote_path = ""
 			if not artifact.from_cache and file_id:
 				self.cache.set(
 					artifact.cache_key,
@@ -432,6 +454,7 @@ class DownloadService:
 					author_name=artifact.author_name,
 					score=artifact.score,
 					tags=artifact.tags,
+					remote_path=remote_path,
 				)
 		finally:
 			if artifact.cleanup and artifact.path is not None:
