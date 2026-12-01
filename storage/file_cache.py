@@ -49,6 +49,8 @@ class FileCacheStore(JsonStore):
 			score=info.get("score"),
 			# WebDAV 临时区路径（root/待确认/年/月/文件名）：确认分享后 MOVE 到长期区
 			remote_path=str(info.get("remote_path") or ""),
+			# 本地产物路径：无 file_id 时分享 / WebDAV 兜底直接读源文件
+			local_path=str(info.get("local_path") or ""),
 			uploaded_at=str(info.get("uploaded_at") or ""),
 			expires_at=str(info.get("expires_at") or ""),
 		)
@@ -72,21 +74,27 @@ class FileCacheStore(JsonStore):
 		return f"{kind}:{item_id}:{file_type}"
 
 	def get_valid(self, key: str) -> JsonDict | None:
+		"""有效缓存：有 file_id，或本地源文件仍在（首次下载尚未拿到 file_id）。"""
 		self._maybe_reload()
 		with self._lock:
 			info = self._items.get(str(key))
-			if not info or not info.file_id:
+			if not info:
 				return None
 			if is_expired(str(info.expires_at or "")):
 				del self._items[str(key)]
 				self._persist()
 				return None
-			return info
+			if info.file_id:
+				return info
+			local = str(info.local_path or "")
+			if local and Path(local).is_file():
+				return info
+			return None
 
 	def set(
 		self,
 		key: str,
-		file_id: str,
+		file_id: str = "",
 		*,
 		file_name: str = "",
 		caption: str = "",
@@ -96,15 +104,17 @@ class FileCacheStore(JsonStore):
 		score: float | None = None,
 		tags: Iterable[str] | None = None,
 		remote_path: str = "",
+		local_path: str = "",
 	) -> None:
-		if not file_id:
+		# 至少要有一边：Telegram file_id，或尚未删掉的本地产物
+		if not file_id and not local_path:
 			return
 		now = utc_now()
 		expires = now + timedelta(days=self.default_ttl_days)
 		with self._lock:
 			self._maybe_reload()
 			self._items[str(key)] = JsonDict(
-				file_id=file_id,
+				file_id=file_id or "",
 				file_name=file_name or "",
 				caption=caption or "",
 				link=link or "",
@@ -116,6 +126,7 @@ class FileCacheStore(JsonStore):
 				],
 				score=score,
 				remote_path=remote_path or "",
+				local_path=local_path or "",
 				uploaded_at=now.strftime("%Y-%m-%dT%H:%M:%S%z"),
 				expires_at=expires.strftime("%Y-%m-%dT%H:%M:%S%z"),
 			)
@@ -129,6 +140,28 @@ class FileCacheStore(JsonStore):
 			if info is None or not info.get("remote_path"):
 				return
 			info["remote_path"] = ""
+			self._persist()
+
+	def clear_local_path(self, key: str) -> None:
+		"""本地源文件已删或已不再需要：清空路径，避免分享读到死路径。"""
+		with self._lock:
+			self._maybe_reload()
+			info = self._items.get(str(key))
+			if info is None or not info.get("local_path"):
+				return
+			info["local_path"] = ""
+			self._persist()
+
+	def update_file_id(self, key: str, file_id: str) -> None:
+		"""补写 / 刷新 Telegram file_id（例如首次只有本地路径、分享后才拿到）。"""
+		if not file_id:
+			return
+		with self._lock:
+			self._maybe_reload()
+			info = self._items.get(str(key))
+			if info is None:
+				return
+			info["file_id"] = file_id
 			self._persist()
 
 

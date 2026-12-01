@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Literal
 
+from config import LOCAL_FILE_KEEP_SECONDS
 from sources import (
 	fetch as sources_fetch,
 	resolve_link as sources_resolve_link,
@@ -330,6 +331,8 @@ class DownloadService:
 			author_id = str(cached.author_id or "")
 			author_name = str(cached.author_name or "")
 			self._ensure_allowed(author_id, author_name)
+			local = str(cached.local_path or "")
+			local_path = Path(local) if local and Path(local).is_file() else None
 			return DownloadArtifact(
 				kind=kind,
 				item_id=item_id,
@@ -337,7 +340,8 @@ class DownloadService:
 				target_link=target_link,
 				caption=cached.caption or "",
 				cache_key=cache_key,
-				file_id=cached.file_id,
+				file_id=cached.file_id or None,
+				path=local_path,
 				filename=cached.file_name or None,
 				cleanup=False,
 				from_cache=True,
@@ -432,10 +436,11 @@ class DownloadService:
 
 		artifact = prepared
 		remote_path = artifact.remote_path
+		local_path = str(artifact.path) if artifact.path is not None else ""
 		try:
 			file_id = await upload(artifact)
-			# 本地文件只在这一刻存在：发给用户后立刻暂存 WebDAV 临时区，
-			# 之后分享 / 拒绝都只操作远端路径，不再回读 Telegram。
+			# 发给用户后立刻尝试 WebDAV 临时区；失败不影响下载，
+			# 分享时仍可用本地源文件或 get_file 兜底。
 			if archive is not None and artifact.path is not None:
 				try:
 					remote_path = await archive(artifact) or ""
@@ -443,10 +448,12 @@ class DownloadService:
 					logger.exception(
 						"WebDAV 临时区归档失败 %s", artifact.cache_key)
 					remote_path = ""
-			if not artifact.from_cache and file_id:
+			# 首次下载：file_id 可能为空（上传异常 / 特殊会话），本地路径仍要进缓存，
+			# 否则用户马上点分享会得到「缓存已失效」。
+			if not artifact.from_cache and (file_id or local_path):
 				self.cache.set(
 					artifact.cache_key,
-					file_id,
+					file_id or "",
 					file_name=artifact.filename or "",
 					caption=artifact.caption,
 					link=artifact.target_link,
@@ -455,11 +462,48 @@ class DownloadService:
 					score=artifact.score,
 					tags=artifact.tags,
 					remote_path=remote_path,
+					local_path=local_path,
 				)
+			elif artifact.from_cache and file_id and not artifact.file_id:
+				# 缓存里原先只有本地路径，这次发出去拿到了 file_id
+				self.cache.update_file_id(artifact.cache_key, file_id)
 		finally:
+			# 延迟删除本地产物：没有 file_id 时分享 / WebDAV 兜底仍要读源文件。
+			# 命中缓存的条目不归这里管（由上次 delayed discard 负责）。
 			if artifact.cleanup and artifact.path is not None:
-				await self._discard(artifact.path)
+				self._schedule_discard(
+					artifact.path, artifact.cache_key, LOCAL_FILE_KEEP_SECONDS)
 		return DownloadOutcome(artifact=artifact)
+
+	def _schedule_discard(
+		self, path: Path, cache_key: str, delay_seconds: float,
+	) -> None:
+		"""到期后删本地工作目录，并清掉缓存里的 local_path。
+
+		无运行中的事件循环时（极少数同步路径）不删：留给进程启动
+		``clear_work_root`` 扫掉残留。
+		"""
+		async def _run() -> None:
+			try:
+				if delay_seconds > 0:
+					await asyncio.sleep(delay_seconds)
+				await self._discard(path)
+			except Exception:
+				logger.exception("延迟删除本地文件失败 %s", path)
+			finally:
+				try:
+					self.cache.clear_local_path(cache_key)
+				except Exception:
+					logger.exception("清理缓存 local_path 失败 %s", cache_key)
+
+		try:
+			loop = asyncio.get_running_loop()
+		except RuntimeError:
+			logger.warning(
+				"无运行中的事件循环，跳过延迟删除 %s（启动时 clear_work_root 会清）",
+				path)
+			return
+		loop.create_task(_run())
 
 
 	def _ensure_allowed(self, author_id: str, author_name: str) -> None:

@@ -44,18 +44,36 @@ async def upload_official(
 	file_id: str,
 	filename: str,
 	item_id: str,
+	local_path: str = "",
 ) -> None:
-	"""兜底：从 Telegram 取回 txt 后上传长期区（临时区过期 / MOVE 失败时）。
+	"""兜底：优先用本地源文件上传长期区；否则从 Telegram get_file。
 
+	延迟删除尚未到期时本地文件还在，可直接上传，不必再绕 Telegram。
 	只有确认分享才会走到这里；失败不影响已经完成的分享，只单独提示。
 	"""
+	service = WebDAVService()
+	if not service.enabled:
+		return
+
+	# 1) 本地源文件仍在：直接上传，不再下载/拷贝
+	source = Path(local_path) if local_path else None
+	if source is not None and source.is_file():
+		try:
+			result = await service.upload(source)
+			if not result.ok:
+				raise RuntimeError(result.detail or "上传失败")
+			logger.info("WebDAV 本地源文件归档完成：%s", result.remote_path)
+			return
+		except Exception as error:
+			logger.warning(
+				"WebDAV 本地源文件归档失败，改走 get_file：%s", error, exc_info=True)
+
+	# 2) 没有本地文件时，从 Telegram 取回
 	if not file_id:
+		logger.warning("WebDAV 兜底归档跳过：无 file_id 也无本地文件 item=%s", item_id)
 		return
 	target: Path | None = None
 	try:
-		service = WebDAVService()
-		if not service.enabled:
-			return
 		FALLBACK_DIR.mkdir(parents=True, exist_ok=True)
 		target = FALLBACK_DIR / safe_filename(
 			filename or f"{item_id}.txt", max_len=120)
@@ -88,8 +106,9 @@ async def promote_archive(
 	filename: str,
 	item_id: str,
 	cache_key: str,
+	local_path: str = "",
 ) -> None:
-	"""确认分享：临时区文件 MOVE 到长期区；没有临时副本时 get_file 兜底。"""
+	"""确认分享：临时区 MOVE 到长期区；否则本地源文件 / get_file 兜底。"""
 	try:
 		service = WebDAVService()
 		if not service.enabled:
@@ -104,9 +123,15 @@ async def promote_archive(
 				"WebDAV 转正失败，改走兜底归档：%s", result.detail)
 	except Exception:
 		logger.exception("WebDAV 转正异常 %s", remote_path)
+	# 临时区没有时：本地源文件还在就直接上传，否则 get_file
+	if not local_path:
+		cached = get_file_cache().get_valid(cache_key)
+		if cached is not None:
+			local_path = str(cached.local_path or "")
 	await upload_official(
 		update, context,
-		file_id=file_id, filename=filename, item_id=item_id)
+		file_id=file_id, filename=filename, item_id=item_id,
+		local_path=local_path)
 	get_file_cache().clear_remote_path(cache_key)
 
 
@@ -164,6 +189,7 @@ def schedule_promote_cached(
 		filename=cached.file_name or "",
 		item_id=item_id,
 		cache_key=cache_key,
+		local_path=str(cached.local_path or ""),
 	)
 
 
@@ -228,20 +254,31 @@ async def share(
 	)
 
 	async def send(artifact, chat_id: str) -> int:
-		"""发到一个频道：中转挂核验键盘，正式频道挂开源阅读键盘。"""
+		"""发到一个频道：优先 file_id；没有则用本地源文件（首次下载场景）。
+
+		中转挂核验键盘，正式频道挂开源阅读键盘。
+		"""
 		markup = (
 			check_furry_keyboard(artifact.link)
 			if artifact.transit
 			else import_to_legado_keyboard(artifact.link)
 		)
+		file_id = artifact.file_id or None
+		local = artifact.local_path or None
+		if local and not Path(local).is_file():
+			local = None
 		sent = await upload_file(
 			update, context,
-			file_id=artifact.file_id,
+			file_id=file_id,
+			path=local,
 			filename=artifact.filename,
 			chat_id=chat_id,
 			caption=artifact.caption,
 			reply_markup=markup,
 		)
+		# 首次只有本地路径时，把频道发出去的 file_id 写回缓存，后续复用
+		if sent.file_id and not artifact.file_id:
+			get_file_cache().update_file_id(artifact.cache_key, sent.file_id)
 		return sent.message_id
 
 	result = await ShareService().share(request, upload=send)
@@ -285,6 +322,7 @@ async def share(
 			filename=artifact.filename or "",
 			item_id=artifact.item_id,
 			cache_key=artifact.cache_key,
+			local_path=artifact.local_path or "",
 		)
 	return result
 
@@ -445,7 +483,7 @@ async def share_transit_approve(
 			update, context, "转发到兽人小说频道失败，请稍后重试")
 		return
 
-	# 管理员放行 = 确认分享：临时区文件转长期区；临时副本已过期则 get_file 兜底
+	# 管理员放行 = 确认分享：临时区转长期区；否则本地源文件 / get_file 兜底
 	schedule_promote(
 		update, context,
 		remote_path=str(cached.remote_path or ""),
@@ -453,6 +491,7 @@ async def share_transit_approve(
 		filename=cached.file_name or f"{item_id}.txt",
 		item_id=item_id,
 		cache_key=FileCacheStore.make_key(kind, item_id, "txt"),
+		local_path=str(cached.local_path or ""),
 	)
 
 	# 正式频道 / 群组的消息都要进分享记录，作者下架时才删得到

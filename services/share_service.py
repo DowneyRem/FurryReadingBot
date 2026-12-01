@@ -79,6 +79,8 @@ class ShareArtifact:
 	link: str = ""
 	# WebDAV 临时区路径：分享成功后 MOVE 到长期区（为空说明下载时没归档）
 	remote_path: str = ""
+	# 本地源文件：无 file_id 时分享直接上传；延迟删除前仍可用
+	local_path: str = ""
 	# True = 这次发的是中转频道；handler 据此挂核验键盘（cfy / cfn）
 	transit: bool = False
 
@@ -312,18 +314,20 @@ class ShareService:
 
 		caption = self._build_caption(
 			request, cached, score, furry=not transit)
+		local_path = str(cached.local_path or "")
 		artifact = ShareArtifact(
 			kind=request.kind,
 			item_id=request.item_id,
 			file_type=request.file_type,
 			cache_key=cache_key,
-			file_id=cached.file_id,
+			file_id=str(cached.file_id or ""),
 			filename=cached.file_name or "",
 			channels=send_targets,
 			caption=caption,
 			public=request.public,
 			link=link,
 			remote_path=str(cached.remote_path or ""),
+			local_path=local_path,
 			transit=transit,
 		)
 
