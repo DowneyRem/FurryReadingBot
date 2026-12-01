@@ -58,11 +58,11 @@ jobs:
               cd "$DATA_DIR"
 
               # 抓取远端最新状态，但不自动合并，避免直接污染本地
-              git fetch origin main
+              git fetch origin data
               # 如果本地有未提交的新数据（Bot刚才写入的），先暂存保护起来
               git stash || true
               # 尝试安全合并远端变动（使用 --ff-only，如果远端有冲突或被别人强改过，拒绝盲目覆盖，报错并中止）
-              git merge origin/main --ff-only || {
+              git merge origin/data --ff-only || {
                 echo "警告：远端私有仓库与本地数据存在冲突！放弃自动合并，以服务器本地数据为准。"
                 git merge --abort || true
               }

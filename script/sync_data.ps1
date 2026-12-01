@@ -48,25 +48,25 @@ while (-not $lock) {
 }
 
 try {
-    # 1. 检查是否有未提交的运营数据更改（只认 data/*.json）
+    # 1. 检查是否有未提交的数据更改（只认 data/*.json）
     $changes = git status -s -- ':(glob)*.json'
     if ($LASTEXITCODE -ne 0) {
         Write-Output "读取仓库状态失败（git status 退出码 $LASTEXITCODE）。"
         exit 3
     }
     if ($changes) {
-        Write-Output '检测到本地有新的运营数据，正在提交...'
+        Write-Output '检测到本地有新的数据，正在提交...'
         git add -- ':(glob)*.json'
         if ($LASTEXITCODE -ne 0) { exit 3 }
 
-        $message = '同步运营数据：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        $message = '同步数据：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
         # 2. 提交：bot 身份只用于本次提交，不写进仓库配置
         git -c 'user.name=github-actions[bot]' -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' commit -m $message
         if ($LASTEXITCODE -ne 0) { exit 3 }
     }
     else {
         $unpushed = ''
-        try { $unpushed = git log --oneline 'origin/main..HEAD' 2>$null } catch { $unpushed = '' }
+        try { $unpushed = git log --oneline 'origin/data..HEAD' 2>$null } catch { $unpushed = '' }
         if (-not $unpushed) {
             Write-Output '没有发现数据变动，跳过同步。'
             exit 0
@@ -76,7 +76,7 @@ try {
     }
 
     # 3. 先拉远端（rebase）再推；拉取失败就回滚，本地提交仍然保留
-    git pull origin main --rebase
+    git pull origin data --rebase
     if ($LASTEXITCODE -ne 0) {
         Write-Output '拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。'
         # rebase 可能根本没开始（例如远端不存在）；失败不能盖掉 exit 4
@@ -84,7 +84,7 @@ try {
         exit 4
     }
 
-    git push origin main
+    git push origin data
     if ($LASTEXITCODE -ne 0) {
         Write-Output '推送到私有仓库失败，请检查网络或凭据配置。'
         exit 5

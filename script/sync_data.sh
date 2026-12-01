@@ -31,21 +31,21 @@ else
   echo "警告：当前环境没有 flock，本次同步不会加锁。" >&2
 fi
 
-# 1. 检查是否有未提交的运营数据更改（只认 data/*.json）
+# 1. 检查是否有未提交的数据更改（只认 data/*.json）
 if ! changes=$(git status -s -- ':(glob)*.json'); then
   echo "读取仓库状态失败。"
   exit 3
 fi
 
 if [[ -n "$changes" ]]; then
-  echo "检测到本地有新的运营数据，正在提交..."
+  echo "检测到本地有新的数据，正在提交..."
   git add -- ':(glob)*.json' || exit 3
 
   # 2. 提交：bot 身份只用于本次提交，不写进仓库配置
   git -c user.name="github-actions[bot]" \
       -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-      commit -m "同步运营数据：$(date '+%Y-%m-%d %H:%M:%S')" || exit 3
-elif [[ -z "$(git log --oneline origin/main..HEAD 2>/dev/null)" ]]; then
+      commit -m "同步数据：$(date '+%Y-%m-%d %H:%M:%S')" || exit 3
+elif [[ -z "$(git log --oneline origin/data..HEAD 2>/dev/null)" ]]; then
   echo "没有发现数据变动，跳过同步。"
   exit 0
 else
@@ -54,13 +54,13 @@ else
 fi
 
 # 3. 先拉远端（rebase）再推；拉取失败就回滚，本地提交仍然保留
-if ! git pull origin main --rebase; then
+if ! git pull origin data --rebase; then
   echo "拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。"
   git rebase --abort 2>/dev/null
   exit 4
 fi
-
-if ! git push origin main; then
+·
+if ! git push origin data; then
   echo "推送到私有仓库失败，请检查网络或凭据配置。"
   exit 5
 fi
