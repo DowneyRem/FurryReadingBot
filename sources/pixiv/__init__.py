@@ -56,6 +56,8 @@ class PixivSource(NovelSource):
 			series.like_count = novel.like_count
 			series.read_count = novel.read_count
 			series.comment_count = novel.comment_count
+			series.tags.extend(novel.tags)
+			series.tags = list(set(series.tags))
 		return series
 
 
