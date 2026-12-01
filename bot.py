@@ -17,7 +17,6 @@ from config import *
 from infra.http import close_http
 from services.packaging import clear_work_root
 from services.tag_service import install_tag_archive
-from services.webdav_service import cleanup_pending_loop
 
 
 logging.basicConfig(
@@ -33,17 +32,8 @@ async def error_handler(update: object, context) -> None:
 	logger.error("更新处理出错: %s", context.error, exc_info=context.error)
 
 
-async def post_init(application: Application) -> None:
-	"""启动后台清理：WebDAV 临时区里未确认分享的文件超时删除。"""
-	application.bot_data["webdav_cleanup"] = application.create_task(
-		cleanup_pending_loop())
-
-
 async def post_shutdown(application: Application) -> None:
-	"""退出时关闭复用的 aiohttp 会话，并取消临时区清理任务。"""
-	task = application.bot_data.pop("webdav_cleanup", None)
-	if task is not None:
-		task.cancel()
+	"""退出时关闭复用的 aiohttp 会话。"""
 	await close_http()
 
 
@@ -67,7 +57,6 @@ def main() -> None:
 		.token(BOT_TOKEN)
 		.defaults(defaults)
 		.concurrent_updates(CONCURRENT_UPDATES)
-		.post_init(post_init)
 		.post_shutdown(post_shutdown)
 		.build()
 	)

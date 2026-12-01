@@ -25,20 +25,13 @@ FURRY_READING_NEW_GROUP = os.environ.get("FURRY_READING_NEW_GROUP", "").strip()
 TEST_GROUP = os.environ.get("TEST_GROUP", "").strip()
 
 
-# WebDAV 归档（可选）：下载后先暂存临时区，确认分享后才 MOVE 到长期区
-# 两个目录名只在这里定义：长期区 root/小说/年/月，临时区 root/待确认/年/月
+# WebDAV 归档（可选）：仅在确认进入正式频道时上传长期区 root/小说/年/月
+# 触发：用户公开/匿名分享到正式频道，或中转管理员 cfy 放行
 WEBDAV_BASEURL = os.environ.get("WEBDAV_BASEURL", "").strip()
 WEBDAV_USERNAME = os.environ.get("WEBDAV_USERNAME", "").strip()
 WEBDAV_PASSWORD = os.environ.get("WEBDAV_PASSWORD", "").strip()
 WEBDAV_ROOT = "兽人小说"
-# 只有确认分享的内容才进这个分类
 WEBDAV_OFFICIAL_DIR = "小说"
-# 未确认分享的内容先放这里：拒绝或超时（WEBDAV_PENDING_TTL_HOURS）后删除
-WEBDAV_PENDING_DIR = "待确认"
-WEBDAV_PENDING_TTL_HOURS = 24
-# 下载回执最多等临时区上传这么久；超时就放弃（分享时再 get_file 兜底），
-# 避免网盘慢把「正在获取文件」拖成几十秒
-WEBDAV_PENDING_UPLOAD_TIMEOUT_SECONDS = 20
 
 
 # 分享模式：test 只发测试频道；prod 按评分分流到正式频道
