@@ -16,21 +16,33 @@ jobs:
     steps:
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          # Secret 在 runner 上展开，再经 envs 传到远端环境变量。
+          # 不要写进 script 字面量：多行 PIXIV_COOKIE 会拆坏 heredoc / .env。
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          FURRY_READING: ${{ secrets.FURRY_READING }}
+          FURRY_NOVELS: ${{ secrets.FURRY_NOVELS }}
+          TEST_CHANNEL: ${{ secrets.TEST_CHANNEL }}
+          TRANSIT_CHANNEL: ${{ secrets.TRANSIT_CHANNEL }}
+          FURRY_READING_NEW_GROUP: ${{ secrets.FURRY_READING_NEW_GROUP }}
+          TEST_GROUP: ${{ secrets.TEST_GROUP }}
+          PIXIV_COOKIE: ${{ secrets.PIXIV_COOKIE }}
+          WEBDAV_BASEURL: ${{ secrets.WEBDAV_BASEURL }}
+          WEBDAV_USERNAME: ${{ secrets.WEBDAV_USERNAME }}
+          WEBDAV_PASSWORD: ${{ secrets.WEBDAV_PASSWORD }}
+          PRIVATE_REPO: ${{ secrets.PRIVATE_REPO }}
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: ${{ secrets.SSH_PORT }}
-          # 不要打开 script_stop：drone-ssh 会把脚本按换行拆开，并在每行后面插一条
-          #   DRONE_SSH_PREV_COMMAND_EXIT_CODE=$? ; if [ $... -ne 0 ]; then exit $...; fi;
-          # 结果有两个坑：
-          #   1. if/else 的 else 分支一进去 `$?` 还是 if 条件的 1 → 立刻静默 exit 1
-          #      （日志里只剩 git 的 stderr，看不出是哪一步挂的）；
-          #   2. heredoc 的内容会被这些检查行写进 .env。
-          # 「失败即中断」交给首行的 set -e，效果一样，多行结构不会被拆散。
+          # 把上面 env 注入远端 shell（名称须与 env 键一致）
+          envs: BOT_TOKEN,FURRY_READING,FURRY_NOVELS,TEST_CHANNEL,TRANSIT_CHANNEL,FURRY_READING_NEW_GROUP,TEST_GROUP,PIXIV_COOKIE,WEBDAV_BASEURL,WEBDAV_USERNAME,WEBDAV_PASSWORD,PRIVATE_REPO,PRIVATE_REPO_TOKEN
+          # 不要打开 script_stop：drone-ssh 会按换行拆脚本并插入退出码检查，
+          # 会弄坏 if/else 与 heredoc。「失败即中断」用首行 set -e 即可。
           script: |
             set -Eeuo pipefail
-            # 出错时带行号打一行日志，避免再次出现「没有输出却 exit 1」
             trap 'echo "部署失败：第 $LINENO 行，退出码 $?"' ERR
 
             # 1. 部署主代码仓库（公开仓库）
@@ -43,11 +55,9 @@ jobs:
             git fetch origin deploy
             git reset --hard origin/deploy
 
-
             # 2. 部署/同步运营数据仓库（私有仓库）
             DATA_DIR="/root/FurryReadingBot/data"
-            PRIVATE_REPO="${{ secrets.PRIVATE_REPO }}"
-            PRIVATE_REPO_URL="https://oauth2:${{ secrets.PRIVATE_REPO_TOKEN }}@github.com/${PRIVATE_REPO}.git"
+            PRIVATE_REPO_URL="https://oauth2:${PRIVATE_REPO_TOKEN}@github.com/${PRIVATE_REPO}.git"
 
             if [ ! -d "$DATA_DIR/.git" ]; then
               echo "data 目录不存在或不是一个 Git 仓库，正在重新克隆私有数据仓库..."
@@ -57,21 +67,15 @@ jobs:
               echo "安全更新私有数据仓库..."
               cd "$DATA_DIR"
 
-              # 抓取远端最新状态，但不自动合并，避免直接污染本地
               git fetch origin data
-              # 如果本地有未提交的新数据（Bot刚才写入的），先暂存保护起来
               git stash || true
-              # 尝试安全合并远端变动（使用 --ff-only，如果远端有冲突或被别人强改过，拒绝盲目覆盖，报错并中止）
               git merge origin/data --ff-only || {
                 echo "警告：远端私有仓库与本地数据存在冲突！放弃自动合并，以服务器本地数据为准。"
                 git merge --abort || true
               }
-
-              # 恢复本地的未提交修改
               git stash pop || true
               cd /root/FurryReadingBot
             fi
-
 
             # 3. 安装并配置 uv 环境
             if ! command -v uv &> /dev/null; then
@@ -79,42 +83,18 @@ jobs:
               curl -LsSf https://astral.sh/uv/install.sh | sh
             fi
 
-            # uv 装在 $HOME/.local/bin：SSH_USER 是 root 或普通用户都能找到
             export PATH="$HOME/.local/bin:$PATH"
             uv sync
 
-
-            # 4. 自动生成 .env
-            #    只写「部署相关」的 token、频道 ID 与 Pixiv 登录态；
-            #    .env 每次部署都会被覆盖，所以手工改服务器上的 .env 不长久，
-            #    PIXIV_COOKIE 也要走 Secret（启动必填，没配会在下一步被拦下）。
-            #    SHARE_MODE / SHARE_SCORE_THRESHOLD / SHARE_COOLDOWN_DAYS / FILE_CACHE_TTL_DAYS
-            #    / CONCURRENT_UPDATES 都是 config.py 里的公开常量，不走 .env。
-            #    WebDAV 归档是可选项：Secret 未配置时写成空串，服务照常启动。
-            #    heredoc 用引号包裹的 'EOF'：避免 secret 里的 $ / 反引号被 shell 再展开一次。
-            cat > .env <<'EOF'
-            BOT_TOKEN="${{ secrets.BOT_TOKEN }}"
-            FURRY_READING="${{ secrets.FURRY_READING }}"
-            FURRY_NOVELS="${{ secrets.FURRY_NOVELS }}"
-            TEST_CHANNEL="${{ secrets.TEST_CHANNEL }}"
-            TRANSIT_CHANNEL="${{ secrets.TRANSIT_CHANNEL }}"
-            FURRY_READING_NEW_GROUP="${{ secrets.FURRY_READING_NEW_GROUP }}"
-            TEST_GROUP="${{ secrets.TEST_GROUP }}"
-            PIXIV_COOKIE="${{ secrets.PIXIV_COOKIE }}"
-            WEBDAV_BASEURL="${{ secrets.WEBDAV_BASEURL }}"
-            WEBDAV_USERNAME="${{ secrets.WEBDAV_USERNAME }}"
-            WEBDAV_PASSWORD="${{ secrets.WEBDAV_PASSWORD }}"
-            EOF
-
-            # Secret 没配时上面会写成空字符串，进程起来会直接 SystemExit，
-            # 这里先拦一次，并和 config.py 里的启动必需项对齐（PIXIV_COOKIE 是启动必填）。
-            for key in BOT_TOKEN PIXIV_COOKIE FURRY_READING FURRY_NOVELS TEST_CHANNEL; do
-              if ! grep -qE "^${key}=\"..*\"" .env; then
-                echo "错误：.env 里的 ${key} 为空，请检查仓库 Secrets。"
-                exit 1
-              fi
-            done
-
+            # 4. 生成 .env
+            #    Secret 已在远端环境变量中；write_env.py 把 PIXIV_COOKIE 换行收成「a || b」单行，
+            #    每个 KEY 只写一行，避免 dotenv 解析失败。必需项为空会 exit 1。
+            #    SHARE_MODE 等行为常量在 config.py，不走 .env。
+            if [ ! -f deploy/write_env.py ]; then
+              echo "错误：缺少 deploy/write_env.py，请确认已推到 deploy 分支。"
+              exit 1
+            fi
+            python3 deploy/write_env.py
 
             # 5. 安装 / 更新 systemd 服务（机器人 + 数据同步）
             cp deploy/furryreadingbot.service /etc/systemd/system/furryreadingbot.service
@@ -122,16 +102,12 @@ jobs:
             cp deploy/furryreadingbot-sync.timer /etc/systemd/system/furryreadingbot-sync.timer
 
             systemctl daemon-reload
-
-            # 启用并启动机器人服务
             systemctl enable furryreadingbot
             systemctl restart furryreadingbot
-
-            # 启用数据同步定时器；restart 让改过的 OnCalendar 立即生效
             systemctl enable furryreadingbot-sync.timer
             systemctl restart furryreadingbot-sync.timer
 
-            # 6. 启动校验：配置缺失 / 代码异常会让进程立刻退出，别让 workflow 假装成功
+            # 6. 启动校验
             sleep 5
             if ! systemctl is-active --quiet furryreadingbot; then
               echo "机器人服务启动失败，最近日志："
