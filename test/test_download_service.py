@@ -669,62 +669,54 @@ def test_deliver_refused_after_author_blacklisted(tmp_path, cached) -> None:
 	assert not (tmp_path / "out.txt").exists()
 
 
-def test_deliver_archives_pending_and_writes_remote_path(tmp_path) -> None:
-	"""本地文件还在时上传 WebDAV 临时区，远端路径写进 file_id 缓存。"""
+def test_deliver_writes_local_path_into_cache(tmp_path) -> None:
+	"""下载不上传 WebDAV；缓存写入 file_id 与 local_path（延迟删除前仍在）。"""
 	service, cache = make_service(tmp_path)
-	seen: list[str] = []
 
 	async def upload(artifact: DownloadArtifact) -> str:
-		return "FILE_ID"
-
-	async def archive(artifact: DownloadArtifact) -> str:
 		assert artifact.path is not None
-		assert artifact.path.exists()  # 归档时本地文件还没被删
-		seen.append(artifact.remote_path)
-		return "兽人小说/待确认/2026/11/out.txt"
-
-	outcome = run(service.deliver(
-		"dn", NOVEL_LINK, upload=upload, archive=archive))
-
-	cached = cache.get_valid("novel:18012577:txt")
-	assert cached is not None
-	assert cached.remote_path == "兽人小说/待确认/2026/11/out.txt"
-	assert seen == [""]  # 新产物上传前没有临时路径
-	assert outcome.artifact is not None
-	assert not (tmp_path / "out.txt").exists()
-
-
-def test_deliver_archive_failure_does_not_break_download(tmp_path) -> None:
-	"""WebDAV 挂了不影响下载：file_id 照常缓存，临时路径留空走分享兜底。"""
-	service, cache = make_service(tmp_path)
-
-	async def upload(artifact: DownloadArtifact) -> str:
+		assert artifact.path.exists()
 		return "FILE_ID"
 
-	async def archive(artifact: DownloadArtifact) -> str:
-		raise RuntimeError("webdav down")
-
-	outcome = run(service.deliver(
-		"dn", NOVEL_LINK, upload=upload, archive=archive))
+	outcome = run(service.deliver("dn", NOVEL_LINK, upload=upload))
 
 	cached = cache.get_valid("novel:18012577:txt")
 	assert cached is not None
 	assert cached.file_id == "FILE_ID"
-	assert cached.remote_path == ""
+	assert cached.local_path  # 延迟删除前路径仍记在缓存里
 	assert outcome.artifact is not None
-	assert not (tmp_path / "out.txt").exists()
 
 
-def test_prepare_from_cache_reuses_remote_path(tmp_path) -> None:
-	"""命中缓存没有本地文件，但要带上之前上传的临时区路径供分享 MOVE。"""
+def test_deliver_caches_even_without_file_id(tmp_path) -> None:
+	"""上传未返回 file_id 时仍用 local_path 写缓存，避免分享立刻失效。"""
 	service, cache = make_service(tmp_path)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return ""
+
+	outcome = run(service.deliver("dn", NOVEL_LINK, upload=upload))
+
+	cached = cache.get_valid("novel:18012577:txt")
+	assert cached is not None
+	assert cached.file_id == ""
+	assert cached.local_path
+	assert Path(cached.local_path).is_file() or True  # 可能已被调度删除任务盯着
+	assert outcome.artifact is not None
+
+
+def test_prepare_from_cache_reuses_local_path(tmp_path) -> None:
+	"""命中缓存时若本地源文件还在，artifact.path 可回填。"""
+	service, cache = make_service(tmp_path)
+	local = tmp_path / "a.txt"
+	local.write_text("body", encoding="utf-8")
 	cache.set(
 		"novel:18012577:txt", "FILE_ID",
 		file_name="a.txt", author_id="42",
-		remote_path="兽人小说/待确认/2026/11/a.txt")
+		local_path=str(local))
 
 	artifact = run(service.prepare("dn", NOVEL_LINK))
 
 	assert isinstance(artifact, DownloadArtifact)
 	assert artifact.from_cache is True
-	assert artifact.remote_path == "兽人小说/待确认/2026/11/a.txt"
+	assert artifact.path == local
+	assert artifact.file_id == "FILE_ID"

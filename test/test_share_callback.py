@@ -210,15 +210,13 @@ class FakeAuthorPolicy:
 
 def patch_transit(
 		monkeypatch, tmp_path, *,
-		admin: bool = True, group: str = "@group", fail_on=(),
-		remote_path: str = ""):
+		admin: bool = True, group: str = "@group", fail_on=()):
 	cache = FileCacheStore(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
 	cache.set(
 		"novel:1:txt", "FILE_ID",
 		file_name="a.txt", caption="标题", link=NOVEL_LINK,
-		author_id="456", author_name="作者A", score=5.0, tags=("Furry",),
-		remote_path=remote_path)
+		author_id="456", author_name="作者A", score=5.0, tags=("Furry",))
 	records = ShareRecordStore(
 		path=tmp_path / "share_records.json", cooldown_days=1)
 	records.record(
@@ -350,27 +348,14 @@ def test_transit_actions_require_admin(monkeypatch, tmp_path) -> None:
 	assert closed == []
 
 
-# ----- WebDAV 两段式：确认后 MOVE，拒绝后删除 -----
+# ----- WebDAV：确认后上传长期区，拒绝只删本地 -----
 
 
 class FakeWebDAV:
 	enabled = True
 
-	def __init__(self, *, promote_ok: bool = True) -> None:
-		self.promote_ok = promote_ok
-		self.promoted: list[str] = []
-		self.discarded: list[str] = []
+	def __init__(self) -> None:
 		self.uploaded: list[str] = []
-
-	async def promote(self, remote_path: str) -> WebDAVResult:
-		self.promoted.append(remote_path)
-		if self.promote_ok:
-			return WebDAVResult(True, "兽人小说/小说/2026/11/a.txt")
-		return WebDAVResult(False, "兽人小说/小说/2026/11/a.txt", "404")
-
-	async def discard(self, remote_path: str) -> WebDAVResult:
-		self.discarded.append(remote_path)
-		return WebDAVResult(True, remote_path)
 
 	async def upload(self, path) -> WebDAVResult:
 		self.uploaded.append(str(path))
@@ -391,70 +376,47 @@ class FakeContext:
 	bot = FakeBot()
 
 
-def make_cache(tmp_path, *, remote_path: str = "") -> FileCacheStore:
+def make_cache(tmp_path, *, local_path: str = "") -> FileCacheStore:
 	cache = FileCacheStore(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
 	cache.set(
 		"novel:1:txt", "FILE_ID", file_name="a.txt", caption="标题",
-		link=NOVEL_LINK, author_id="456", remote_path=remote_path)
+		link=NOVEL_LINK, author_id="456", local_path=local_path)
 	return cache
 
 
-def test_promote_archive_moves_pending_and_clears_cache(monkeypatch, tmp_path) -> None:
-	cache = make_cache(tmp_path, remote_path="兽人小说/待确认/2026/11/a.txt")
-	monkeypatch.setattr(share_handler, "get_file_cache", lambda: cache)
+def test_archive_official_uploads_local(monkeypatch, tmp_path) -> None:
+	local = tmp_path / "a.txt"
+	local.write_text("正文", encoding="utf-8")
 	fake = FakeWebDAV()
 	monkeypatch.setattr(share_handler, "WebDAVService", lambda: fake)
 
-	run(share_handler.promote_archive(
-		FakeUpdate(), object(),
-		remote_path="兽人小说/待确认/2026/11/a.txt",
-		file_id="FILE_ID", filename="a.txt", item_id="1",
-		cache_key="novel:1:txt"))
-
-	assert fake.promoted == ["兽人小说/待确认/2026/11/a.txt"]
-	assert cache.get_valid("novel:1:txt").remote_path == ""
-
-
-def test_promote_archive_falls_back_to_get_file(monkeypatch, tmp_path) -> None:
-	"""临时区已过期（MOVE 404）时，用 file_id 取回一次仍要进长期区。"""
-	cache = make_cache(tmp_path, remote_path="兽人小说/待确认/2026/11/a.txt")
-	monkeypatch.setattr(share_handler, "get_file_cache", lambda: cache)
-	monkeypatch.setattr(share_handler, "FALLBACK_DIR", tmp_path / "webdav")
-	fake = FakeWebDAV(promote_ok=False)
-	monkeypatch.setattr(share_handler, "WebDAVService", lambda: fake)
-
-	run(share_handler.promote_archive(
+	run(share_handler.archive_official(
 		FakeUpdate(), FakeContext(),
-		remote_path="兽人小说/待确认/2026/11/a.txt",
 		file_id="FILE_ID", filename="a.txt", item_id="1",
-		cache_key="novel:1:txt"))
+		local_path=str(local)))
 
-	assert fake.promoted == ["兽人小说/待确认/2026/11/a.txt"]
-	assert len(fake.uploaded) == 1
-	assert fake.uploaded[0].endswith("a.txt")
-	assert not Path(fake.uploaded[0]).exists()  # 兜底临时文件已删
+	assert fake.uploaded == [str(local)]
 
 
-def test_discard_archive_deletes_pending_and_clears_cache(monkeypatch, tmp_path) -> None:
-	cache = make_cache(tmp_path, remote_path="兽人小说/待确认/2026/11/a.txt")
-	monkeypatch.setattr(share_handler, "get_file_cache", lambda: cache)
+def test_archive_official_falls_back_to_get_file(monkeypatch, tmp_path) -> None:
+	monkeypatch.setattr(share_handler, "FALLBACK_DIR", tmp_path / "webdav")
 	fake = FakeWebDAV()
 	monkeypatch.setattr(share_handler, "WebDAVService", lambda: fake)
 
-	run(share_handler.discard_archive(
-		object(),
-		remote_path="兽人小说/待确认/2026/11/a.txt",
-		cache_key="novel:1:txt"))
+	run(share_handler.archive_official(
+		FakeUpdate(), FakeContext(),
+		file_id="FILE_ID", filename="a.txt", item_id="1",
+		local_path=""))
 
-	assert fake.discarded == ["兽人小说/待确认/2026/11/a.txt"]
-	assert cache.get_valid("novel:1:txt").remote_path == ""
+	assert len(fake.uploaded) == 1
+	assert not Path(fake.uploaded[0]).exists()
 
 
-def test_share_reject_schedules_discard(monkeypatch, tmp_path) -> None:
+def test_share_reject_schedules_delete_local(monkeypatch, tmp_path) -> None:
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_discard_cached",
+		share_handler, "schedule_delete_cached",
 		lambda context, **kwargs: calls.append(kwargs))
 
 	run(share_handler.share_reject(
@@ -467,8 +429,8 @@ def test_share_reject_schedules_discard(monkeypatch, tmp_path) -> None:
 	}]
 
 
-def test_share_cooldown_promotes_cached_archive(monkeypatch) -> None:
-	"""撞冷却说明此前已确认分享过：按已确认处理，确保长期区有副本。"""
+def test_share_cooldown_does_not_archive(monkeypatch) -> None:
+	"""撞冷却只提示，不再补归档。"""
 	class FakeShareService:
 		async def share(self, request, *, upload):
 			return ShareResult(
@@ -476,10 +438,6 @@ def test_share_cooldown_promotes_cached_archive(monkeypatch) -> None:
 
 	monkeypatch.setattr(
 		share_handler, "ShareService", lambda: FakeShareService())
-	calls: list[dict] = []
-	monkeypatch.setattr(
-		share_handler, "schedule_promote_cached",
-		lambda update, context, **kwargs: calls.append(kwargs))
 	replies: list[str] = []
 
 	async def fake_reply(update, context, text, **kwargs) -> None:
@@ -490,16 +448,11 @@ def test_share_cooldown_promotes_cached_archive(monkeypatch) -> None:
 	run(share_handler.share_public(
 		FakeUpdate(), object(), data="snp;novel;1;txt"))
 
-	assert calls == [{
-		"kind": "novel",
-		"item_id": "1",
-		"file_type": "txt",
-	}]
 	assert "刚刚已经分享过" in replies[0]
 
 
-def test_share_forbidden_discards_cached_archive(monkeypatch) -> None:
-	"""作者被禁止时不是「确认分享」：临时区副本立即删除。"""
+def test_share_forbidden_deletes_local(monkeypatch) -> None:
+	"""作者被禁止：删本地，不上传网盘。"""
 	class FakeShareService:
 		async def share(self, request, *, upload):
 			return ShareResult(
@@ -509,7 +462,7 @@ def test_share_forbidden_discards_cached_archive(monkeypatch) -> None:
 		share_handler, "ShareService", lambda: FakeShareService())
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_discard_cached",
+		share_handler, "schedule_delete_cached",
 		lambda context, **kwargs: calls.append(kwargs))
 	replies: list[str] = []
 
@@ -529,33 +482,31 @@ def test_share_forbidden_discards_cached_archive(monkeypatch) -> None:
 	assert "已禁止" in replies[0]
 
 
-def test_transit_approve_promotes_pending_archive(monkeypatch, tmp_path) -> None:
-	"""cfy 放行 = 确认分享：把临时区文件转长期区。"""
+def test_transit_approve_schedules_archive_then_delete(monkeypatch, tmp_path) -> None:
+	"""cfy 放行 = 确认分享：上传长期区后再删本地。"""
 	caption = f"{share_service_module.TRANSIT_NOTICE}\n\n标题"
 	_cache, _records, _uploads, closed = patch_transit(
-		monkeypatch, tmp_path, admin=True,
-		remote_path="兽人小说/待确认/2026/11/a.txt")
+		monkeypatch, tmp_path, admin=True)
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_promote",
+		share_handler, "schedule_archive_then_delete",
 		lambda update, context, **kwargs: calls.append(kwargs))
 
 	run(share_handler.share_transit_approve(
 		FakeTransitUpdate(caption), object(), data=f"cfy;{NOVEL_LINK}"))
 
-	assert calls[0]["remote_path"] == "兽人小说/待确认/2026/11/a.txt"
 	assert calls[0]["cache_key"] == "novel:1:txt"
+	assert calls[0]["item_id"] == "1"
 	assert closed and closed[0].startswith("✅ #兽人小说已放行")
 
 
-def test_transit_reject_discards_pending_archive(monkeypatch, tmp_path) -> None:
-	"""cfn 不通过 = 未确认：删掉临时区副本。"""
+def test_transit_reject_deletes_local(monkeypatch, tmp_path) -> None:
+	"""cfn 不通过：删本地，不上传网盘。"""
 	_cache, _records, _uploads, _closed = patch_transit(
-		monkeypatch, tmp_path, admin=True,
-		remote_path="兽人小说/待确认/2026/11/a.txt")
+		monkeypatch, tmp_path, admin=True)
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_discard_cached",
+		share_handler, "schedule_delete_cached",
 		lambda context, **kwargs: calls.append(kwargs))
 
 	run(share_handler.share_transit_reject(
