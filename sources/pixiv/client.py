@@ -51,9 +51,17 @@ _UID_RE = re.compile(r"(?:^|;\s*)PHPSESSID=(\d+)_")
 _CSRF_RE = re.compile(r'token\\*"\s*:\s*\\*"([a-z0-9]{32})')
 
 
+def _strip_wrapping_quotes(text: str) -> str:
+	"""去掉首尾成对的 ``"`` / ``'``（部署写进 ``.env`` 或 Secret 误带引号时）。"""
+	text = text.strip()
+	if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+		return text[1:-1].strip()
+	return text
+
+
 def _normalize_cookie(value: str | None) -> str:
 	"""完整 Cookie 串原样保留；只给 PHPSESSID 的值时自动补键名。"""
-	text = (value or "").strip()
+	text = _strip_wrapping_quotes(value or "")
 	if not text:
 		return ""
 	if "=" in text:
@@ -62,13 +70,28 @@ def _normalize_cookie(value: str | None) -> str:
 
 
 def parse_cookies(value: str | None) -> list[str]:
-	"""把单个、``||`` 分隔或多行 ``PIXIV_COOKIE`` 解析为去重后的标准 Cookie 列表。"""
+	"""把单个、``||`` 分隔或多行 ``PIXIV_COOKIE`` 解析为去重后的标准 Cookie 列表。
+
+	兼容部署生成的多行引号形式，例如::
+
+		PIXIV_COOKIE="uid1_token1
+		uid2_token2"
+
+	此时环境变量 / dotenv 读出的值可能仍带着首尾 ``"``，这里会剥掉再按行拆分。
+	"""
 	if not value:
 		return []
+	# 整段可能被包在一对引号里（含换行）；先剥再按行 / || 拆
+	value = _strip_wrapping_quotes(
+		value.replace("\r\n", "\n").replace("\r", "\n"))
 	cookies: list[str] = []
 	seen: set[str] = set()
-	for raw_line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+	for raw_line in value.split("\n"):
 		line = raw_line.strip()
+		if not line or line.startswith("#"):
+			continue
+		# 单行也可能残留首尾引号（校验脚本或手工编辑留下的）
+		line = _strip_wrapping_quotes(line)
 		if not line or line.startswith("#"):
 			continue
 		for part in line.split(COOKIE_SEPARATOR):
