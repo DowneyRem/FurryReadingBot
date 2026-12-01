@@ -3,14 +3,15 @@
 用户侧：snp / sna / snn（公开 / 私密 / 拒绝分享）。
 中转频道：cfy（放行到兽人小说频道 + 群组）/ cfn（不通过，结掉卡片）。
 
-WebDAV：仅在以下时机上传长期区（root/小说/年/月）：
+WebDAV：无临时区。仅在以下时机上传长期区（root/小说/年/月）：
   1. 用户公开 / 匿名分享且进入正式频道；
   2. 中转管理员 cfy 放行。
 
 本地文件删除：
-  1. 用户分享成功后；
-  2. 用户拒绝分享；
-  3. 下载后 1 小时超时（DownloadService 延迟删除）。
+  1. 正式频道分享成功并完成归档后；
+  2. 用户拒绝分享 / 中转 cfn / 作者禁止；
+  3. 下载后 24 小时超时（含中转等待审核未处理）。
+  中转分享成功时不删本地，留给 cfy 优先读源文件。
 """
 
 from __future__ import annotations
@@ -279,7 +280,8 @@ async def share(
 	if artifact is None:
 		return result
 
-	# 正式频道：上传 WebDAV 长期区后再删本地；中转等 cfy 再上传，本地可先删
+	# 正式频道：上传 WebDAV 长期区后再删本地。
+	# 中转：不上传网盘、不删本地——等 cfy/cfn 或 24h 超时，保证审查期有源文件。
 	if not result.transit and artifact.file_type == "txt":
 		schedule_archive_then_delete(
 			update, context,
@@ -287,12 +289,6 @@ async def share(
 			file_id=artifact.file_id or "",
 			filename=artifact.filename or "",
 			item_id=artifact.item_id,
-			local_path=artifact.local_path or "",
-		)
-	elif result.transit:
-		schedule_delete_local(
-			context,
-			cache_key=artifact.cache_key,
 			local_path=artifact.local_path or "",
 		)
 	return result

@@ -123,20 +123,38 @@ def test_missing_tags_read_as_empty(tmp_path) -> None:
 	assert tuple(info.tags) == ()
 
 
-def test_remote_path_persists_and_can_be_cleared(tmp_path) -> None:
-	"""临时区路径跟着 file_id 缓存：分享成功后清空，避免重复 MOVE。"""
+def test_local_path_persists_and_can_be_cleared(tmp_path) -> None:
+	"""本地源文件路径跟着缓存；主动 clear 后读成空串。"""
 	path = tmp_path / "files_cache.json"
+	local = tmp_path / "work" / "a.txt"
+	local.parent.mkdir(parents=True)
+	local.write_text("body", encoding="utf-8")
 	key = FileCacheStore.make_key("novel", "1", "txt")
 	FileCacheStore(path=path, default_ttl_days=1).set(
-		key, "FILE_ID", remote_path="兽人小说/待确认/2026/11/a.txt")
+		key, "FILE_ID", local_path=str(local))
 
 	store = FileCacheStore(path=path, default_ttl_days=1)
 	info = store.get_valid(key)
 	assert info is not None
-	assert info.remote_path == "兽人小说/待确认/2026/11/a.txt"
+	assert info.local_path == str(local)
 
-	store.clear_remote_path(key)
-	assert store.get_valid(key).remote_path == ""
+	store.clear_local_path(key)
+	assert store.get_valid(key).local_path == ""
+	# clear 只清字段，不删磁盘文件
+	assert local.is_file()
+
+
+def test_expired_entry_deletes_local_file(tmp_path) -> None:
+	"""缓存过期时一并删除 local_path 指向的源文件。"""
+	cache_path = tmp_path / "files_cache.json"
+	# 不在 packaging WORK_ROOT 下：直接删文件本身
+	local = tmp_path / "orphan.txt"
+	local.write_text("body", encoding="utf-8")
+	key = FileCacheStore.make_key("novel", "1", "txt")
+	store = FileCacheStore(path=cache_path, default_ttl_days=0)
+	store.set(key, "FILE_ID", local_path=str(local))
+	assert store.get_valid(key) is None
+	assert not local.exists()
 
 
 def test_zero_ttl_means_immediately_expired(tmp_path) -> None:

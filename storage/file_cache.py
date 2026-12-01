@@ -1,15 +1,41 @@
-"""Telegram file_id 缓存：按业务 key 存储，支持 TTL，热加载。"""
+"""Telegram file_id 缓存：按业务 key 存储，支持 TTL，热加载。
+
+过期清理缓存条目时，一并删除仍挂在条目上的本地源文件，
+避免 file_id 已失效后本地 work 目录长期堆积。
+"""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from infra.files import remove_file_sync
 from storage.json_store import JsonStore, config_default
 from utils.json import JsonDict
 from utils.time import is_expired, utc_now
+
+
+logger = logging.getLogger(__name__)
+
+# 与 services.packaging.WORK_ROOT 一致：产物在 files/work/dl-xxx/file
+_WORK_ROOT = Path(__file__).parent.parent.resolve() / "files" / "work"
+
+
+def _delete_local_file(local_path: str) -> None:
+	"""删本地产物；若在打包工作目录内则连同工作目录一起删。"""
+	if not local_path:
+		return
+	path = Path(local_path)
+	try:
+		if path.parent.parent.resolve() == _WORK_ROOT:
+			remove_file_sync(path.parent)
+		else:
+			remove_file_sync(path)
+	except Exception:
+		logger.exception("过期清理时删除本地文件失败 %s", local_path)
 
 
 class FileCacheStore(JsonStore):
@@ -47,8 +73,6 @@ class FileCacheStore(JsonStore):
 				if isinstance(tag, str) and tag.strip()
 			),
 			score=info.get("score"),
-			# WebDAV 临时区路径（root/待确认/年/月/文件名）：确认分享后 MOVE 到长期区
-			remote_path=str(info.get("remote_path") or ""),
 			# 本地产物路径：无 file_id 时分享 / WebDAV 兜底直接读源文件
 			local_path=str(info.get("local_path") or ""),
 			uploaded_at=str(info.get("uploaded_at") or ""),
@@ -56,18 +80,24 @@ class FileCacheStore(JsonStore):
 		)
 
 	def _prune(self) -> None:
-		"""丢弃已过期的缓存条目，避免文件无限增长。
+		"""丢弃已过期的缓存条目，并删除其本地源文件。
 
 		``expires_at`` 解析不出来（升级前写入的旧条目）时**保留**：老缓存还能用，
-		下次上传会补上新的到期时间；缓存条目本身也可以随时重建，不像业务数据那样必须删。
+		下次上传会补上新的到期时间。
 		"""
 		now = utc_now()
 		expired = [
-			key for key, info in self._items.items()
+			(key, info) for key, info in self._items.items()
 			if is_expired(str(info.expires_at or ""), now=now)
 		]
-		for key in expired:
+		locals_to_drop: list[str] = []
+		for key, info in expired:
+			local = str(getattr(info, "local_path", None) or info.get("local_path") or "")
+			if local:
+				locals_to_drop.append(local)
 			del self._items[key]
+		for local in locals_to_drop:
+			_delete_local_file(local)
 
 	@staticmethod
 	def make_key(kind: str, item_id: str, file_type: str) -> str:
@@ -81,8 +111,11 @@ class FileCacheStore(JsonStore):
 			if not info:
 				return None
 			if is_expired(str(info.expires_at or "")):
+				local = str(info.local_path or "")
 				del self._items[str(key)]
 				self._persist()
+				if local:
+					_delete_local_file(local)
 				return None
 			if info.file_id:
 				return info
@@ -103,7 +136,6 @@ class FileCacheStore(JsonStore):
 		author_name: str = "",
 		score: float | None = None,
 		tags: Iterable[str] | None = None,
-		remote_path: str = "",
 		local_path: str = "",
 	) -> None:
 		# 至少要有一边：Telegram file_id，或尚未删掉的本地产物
@@ -125,21 +157,10 @@ class FileCacheStore(JsonStore):
 					if isinstance(tag, str) and tag.strip()
 				],
 				score=score,
-				remote_path=remote_path or "",
 				local_path=local_path or "",
 				uploaded_at=now.strftime("%Y-%m-%dT%H:%M:%S%z"),
 				expires_at=expires.strftime("%Y-%m-%dT%H:%M:%S%z"),
 			)
-			self._persist()
-
-	def clear_remote_path(self, key: str) -> None:
-		"""把临时区路径清空：文件已转正 / 已拒绝 / 已过期，避免下次重复 MOVE。"""
-		with self._lock:
-			self._maybe_reload()
-			info = self._items.get(str(key))
-			if info is None or not info.get("remote_path"):
-				return
-			info["remote_path"] = ""
 			self._persist()
 
 	def clear_local_path(self, key: str) -> None:

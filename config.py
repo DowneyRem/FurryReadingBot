@@ -51,9 +51,10 @@ CONCURRENT_UPDATES = 8
 FETCH_CACHE_TTL_HOURS = 24
 # ② 下载产物：file_id 在该时间（天）内可直接复用，不再重新上传
 FILE_CACHE_TTL_DAYS = 3
-# 首次下载后本地工作文件保留多久再删：没有 file_id 时分享 / WebDAV 兜底要用源文件。
-# 太短会分享失败；太长占磁盘。默认 1 小时，足够用户点分享。
-LOCAL_FILE_KEEP_SECONDS = 3600
+# 本地源文件与 file_id 缓存同寿：缓存过期清理时一并删本地；
+# 延迟任务作兜底（进程内 create_task，重启后靠 clear_work_root）。
+# 分享成功 / 拒绝会提前删，不必等满 TTL。
+LOCAL_FILE_KEEP_SECONDS = int(FILE_CACHE_TTL_DAYS * 24 * 3600)
 # ③ 分享：同一部作品在该时间（天）内不会重复发送到频道
 SHARE_COOLDOWN_DAYS = 3
 # ④ 分享记录：频道消息保留多久；下架核验通过后按记录回溯删除
