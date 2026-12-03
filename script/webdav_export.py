@@ -114,6 +114,7 @@ async def export(
 	no_zip: bool = False,
 	force: bool = False,
 	concurrency: int = DEFAULT_CONCURRENCY,
+	quiet: bool = False,
 	config: WebDAVConfig | None = None,
 	client_factory=WebDAVClient,
 ) -> ExportResult:
@@ -122,6 +123,8 @@ async def export(
 	默认行为是「续跑」：已完整的文件跳过，残留的 ``.part`` 由
 	``WebDAVClient.download`` 用 Range 接着下；只有 ``force=True`` 才会
 	清空整个合集目录（含 ``.part``）重下。
+
+	``quiet=True`` 时不打印逐文件进度（Bot 调用用，避免污染 stdout）。
 	"""
 	from config import WEBDAV_OFFICIAL_DIR
 
@@ -155,12 +158,14 @@ async def export(
 				await client.download(entry.path, target)
 			except Exception as error:
 				failed.append(f"{entry.path}: {error}")
-				async with lock:
-					print(f"[{month:02d}] 失败 {target.name}：{error}")
+				if not quiet:
+					async with lock:
+						print(f"[{month:02d}] 失败 {target.name}：{error}")
 				return
 			downloaded += 1
-			async with lock:
-				print(f"[{month:02d}] {target.name}")
+			if not quiet:
+				async with lock:
+					print(f"[{month:02d}] {target.name}")
 
 	tasks: list[asyncio.Task] = []
 	try:
