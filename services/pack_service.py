@@ -1,0 +1,266 @@
+"""WebDAV 合集打包：解析时间段、调用导出脚本、维护长期缓存。
+
+只负责「算出要打包什么、打包到哪、缓存是否命中」；
+Telegram 上传与提示留在 handler（本模块不 import telegram）。
+
+时间段格式（大小写不敏感）：
+
+	26 / 2026      全年
+	26H1 / 2026H1  上半年（H2 同理）
+	2601 / 202601  该月
+
+合法年份：2 位 ``20-50``（→ 2020-2050），4 位 ``2020-2050``。
+
+缓存：成功后由调用方 ``remember()`` 写入 ``pack:<名称>``：
+已经走完的时间段永久有效；当前时间段（还在新增文件）只留 1 天，
+次日可重新打包。上传成功后由 handler 调 ``cleanup()`` 删除本地产物。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from infra.files import remove_file
+from script.webdav_export import export as default_export
+from storage.file_cache import FileCacheStore, get_file_cache
+
+
+logger = logging.getLogger(__name__)
+
+YEAR_MIN_2 = 20
+YEAR_MAX_2 = 50
+YEAR_MIN_4 = 2020
+YEAR_MAX_4 = 2050
+# Telegram Bot API 单文件上限；超过先提示，不上传
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# 当前时间段（当年 / 当前半年 / 当前月）还在新增文件，缓存只留 1 天；
+# 已经走完的时间段不再变化，永久缓存。
+CURRENT_PERIOD_TTL_DAYS = 1
+CACHE_PREFIX = "pack"
+_SEMESTER = re.compile(r"(\d{2}|\d{4})H([12])")
+
+# 单进程内只允许一个打包任务：PTB 是单进程，事件循环单线程，
+# 用布尔标记即可，避免 asyncio.Lock 跨事件循环绑定的问题。
+_running = False
+
+
+class PackError(Exception):
+	"""打包失败的基类。"""
+
+
+class PackBusyError(PackError):
+	"""已有打包任务在进行。"""
+
+
+@dataclass(frozen=True)
+class PackPeriod:
+	"""一次打包的时间段；``name`` 同时用作合集名与缓存名。"""
+
+	year: int
+	half: int | None = None
+	month: int | None = None
+
+	@property
+	def name(self) -> str:
+		if self.month is not None:
+			return f"{self.year:04d}{self.month:02d}"
+		if self.half is not None:
+			return f"{self.year}H{self.half}"
+		return str(self.year)
+
+	@property
+	def title(self) -> str:
+		if self.month is not None:
+			return f"{self.year} 年 {self.month:02d} 月"
+		if self.half == 1:
+			return f"{self.year} 上半年"
+		if self.half == 2:
+			return f"{self.year} 下半年"
+		return f"{self.year} 全年"
+
+	@property
+	def cache_key(self) -> str:
+		return f"{CACHE_PREFIX}:{self.name}"
+
+	def is_finished(self, today: date | None = None) -> bool:
+		"""时间段是否已经走完：结束时不再新增文件，可永久缓存。"""
+		current = today or date.today()
+		if self.month is not None:
+			return (self.year, self.month) < (current.year, current.month)
+		if self.half is not None:
+			end_month = 6 if self.half == 1 else 12
+			return (self.year, end_month) < (current.year, current.month)
+		return self.year < current.year
+
+	def cache_ttl_days(self, today: date | None = None) -> float | None:
+		"""永久缓存返回 None；当前时间段（还在新增）返回 1 天。"""
+		if self.is_finished(today):
+			return None
+		return CURRENT_PERIOD_TTL_DAYS
+
+
+def _year(token: str) -> int | None:
+	"""2 位年份映射到 20xx，4 位年份原样；超出范围返回 None。"""
+	if not token.isdigit():
+		return None
+	value = int(token)
+	if len(token) == 2:
+		return 2000 + value if YEAR_MIN_2 <= value <= YEAR_MAX_2 else None
+	if len(token) == 4:
+		return value if YEAR_MIN_4 <= value <= YEAR_MAX_4 else None
+	return None
+
+
+def parse_period(text: str) -> PackPeriod | None:
+	"""解析 `/pack` 参数；无法识别返回 None。"""
+	value = (text or "").strip().upper()
+	if not value:
+		return None
+
+	match = _SEMESTER.fullmatch(value)
+	if match:
+		year = _year(match.group(1))
+		return PackPeriod(year, half=int(match.group(2))) if year else None
+
+	if not value.isdigit():
+		return None
+
+	if len(value) == 6:
+		year, month = int(value[:4]), int(value[4:])
+		if YEAR_MIN_4 <= year <= YEAR_MAX_4 and 1 <= month <= 12:
+			return PackPeriod(year, month=month)
+		return None
+
+	if len(value) == 4:
+		# 先当 4 位年份（2026）；不合法再当 YYMM（2601）
+		year = _year(value)
+		if year is not None:
+			return PackPeriod(year)
+		month = int(value[2:])
+		year = _year(value[:2])
+		if year is not None and 1 <= month <= 12:
+			return PackPeriod(year, month=month)
+		return None
+
+	if len(value) == 2:
+		year = _year(value)
+		return PackPeriod(year) if year is not None else None
+
+	return None
+
+
+@dataclass(frozen=True)
+class PackResult:
+	"""一次打包的结果；上传由 handler 根据 ``path`` / ``file_id`` 决定。"""
+
+	period: PackPeriod
+	file_id: str = ""
+	path: Path | None = None
+	folder: Path | None = None
+	filename: str = ""
+	size: int = 0
+	empty: bool = False
+	too_large: bool = False
+	from_cache: bool = False
+	downloaded: int = 0
+	skipped: int = 0
+	failed: tuple[str, ...] = ()
+
+
+class PackService:
+	"""打包入口；``export_func`` 与 ``cache`` 供测试注入。"""
+
+	def __init__(
+		self,
+		*,
+		export_func=default_export,
+		cache: FileCacheStore | None = None,
+		today=date.today,
+	) -> None:
+		self._export = export_func
+		self._cache = cache or get_file_cache()
+		self._today = today
+
+	async def pack(
+		self, period: PackPeriod, *, force: bool = False,
+	) -> PackResult:
+		"""打包一个时间段；命中长期缓存时直接返回 file_id。"""
+		global _running
+		if _running:
+			raise PackBusyError("已有打包任务在进行")
+		_running = True
+		try:
+			if not force:
+				cached = self._cache.get_valid(period.cache_key)
+				if cached is not None and cached.file_id:
+					return PackResult(
+						period,
+						file_id=str(cached.file_id),
+						filename=str(
+							cached.file_name or f"{period.name}.zip"),
+						from_cache=True,
+					)
+
+			result = await self._export(
+				period.year, period.half, month=period.month)
+			if result.downloaded + result.skipped == 0:
+				return PackResult(
+					period, folder=Path(result.folder), empty=True,
+					failed=result.failed)
+
+			path = Path(result.path)
+			size = path.stat().st_size if path.is_file() else 0
+			common = dict(
+				path=path,
+				folder=Path(result.folder),
+				filename=f"{period.name}.zip",
+				size=size,
+				downloaded=result.downloaded,
+				skipped=result.skipped,
+				failed=result.failed,
+			)
+			# 超过 Telegram 上限：只提示，不上传
+			return PackResult(
+				period, too_large=size > MAX_UPLOAD_BYTES, **common)
+		finally:
+			_running = False
+
+	def remember(
+		self, period: PackPeriod, file_id: str, *,
+		filename: str = "",
+	) -> None:
+		"""打包成功后写缓存：已结束时间段永久，当前时间段 1 天。"""
+		if not file_id:
+			return
+		common = dict(
+			file_name=filename or f"{period.name}.zip",
+			caption=f"{period.title}合集",
+		)
+		ttl = period.cache_ttl_days(self._today())
+		if ttl is None:
+			self._cache.set(
+				period.cache_key, file_id, persistent=True, **common)
+			return
+		self._cache.set(period.cache_key, file_id, ttl_days=ttl, **common)
+
+	async def cleanup(self, result: PackResult) -> None:
+		"""删除本地产物；上传成功或空结果后调用，失败 / 超限时保留。"""
+		targets = [
+			p for p in (result.path, result.folder) if p is not None]
+		if targets:
+			await remove_file(targets)
+
+
+_default_service: PackService | None = None
+
+
+def get_pack_service() -> PackService:
+	"""进程内共享的打包服务。"""
+	global _default_service
+	if _default_service is None:
+		_default_service = PackService()
+	return _default_service
