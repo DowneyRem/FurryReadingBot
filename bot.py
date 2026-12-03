@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
 from telegram import LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.ext import (
@@ -19,13 +22,33 @@ from services.packaging import clear_work_root
 from services.tag_service import install_tag_archive
 
 
-logging.basicConfig(
-	format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-	level=logging.INFO,
-)
-# httpx 在 INFO 级别会打印带 BOT_TOKEN 的请求 URL
-logging.getLogger("httpx").setLevel(logging.WARNING)
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# 本地日志固定写 logs/bot.log（已 gitignore）；同时写 stderr → systemd journald
+LOG_FILE = "logs/bot.log"
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUP_COUNT = 5
 logger = logging.getLogger(__name__)
+
+
+def setup_logging() -> None:
+	"""日志同时写 stderr（systemd 下进 journald）和 logs/bot.log（轮转）。"""
+	handlers: list[logging.Handler] = [logging.StreamHandler()]
+	try:
+		path = Path(LOG_FILE)
+		path.parent.mkdir(parents=True, exist_ok=True)
+		handlers.append(RotatingFileHandler(
+			path,
+			maxBytes=LOG_MAX_BYTES,
+			backupCount=LOG_BACKUP_COUNT,
+			encoding="utf-8",
+		))
+	except OSError:
+		print(f"日志文件 {LOG_FILE} 打不开，只写 stderr", flush=True)
+
+	logging.basicConfig(
+		format=LOG_FORMAT, level=logging.INFO, handlers=handlers, force=True)
+	# httpx 在 INFO 级别会打印带 BOT_TOKEN 的请求 URL
+	logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def error_handler(update: object, context) -> None:
@@ -38,6 +61,7 @@ async def post_shutdown(application: Application) -> None:
 
 
 def main() -> None:
+	setup_logging()
 	errors = config_errors()
 	if errors:
 		raise SystemExit("配置有误，请检查 .env：\n- " + "\n- ".join(errors))

@@ -4,6 +4,7 @@
 pixiv.env
 .pixiv-profile
 files
+logs
 *.zip
 data
 
