@@ -137,6 +137,7 @@ def main() -> None:
 	app.add_handler(CommandHandler("down", download))
 	app.add_handler(CommandHandler("review", review))
 	app.add_handler(CommandHandler("sync", sync))
+	app.add_handler(CommandHandler("pack", pack))
 	app.add_handler(CommandHandler("black", black))
 	app.add_handler(CommandHandler("furry", furry))
 	# 管理员快捷方式：强制校验中转频道管理员后直接写名单，回执留在中转频道

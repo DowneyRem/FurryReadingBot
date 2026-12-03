@@ -4,6 +4,7 @@ from handlers.download import download
 from handlers.media import on_photo
 from handlers.review import review
 from handlers.sync import sync
+from handlers.pack import pack
 from handlers.callbacks import button_callback
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
 	"on_photo",
 	"review",
 	"sync",
+	"pack",
 	"button_callback"
 ]

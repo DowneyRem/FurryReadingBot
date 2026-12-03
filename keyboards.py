@@ -140,6 +140,20 @@ def check_furry_keyboard(link: str) -> InlineKeyboardMarkup:
 	)
 
 
+def pack_period_keyboard(year: int) -> InlineKeyboardMarkup:
+	"""`/pack` 无参数时的三个时间段按钮；年份固定为当前年。"""
+	return InlineKeyboardMarkup(
+		[[
+			InlineKeyboardButton(
+				text=f"📦 {year} 全年", callback_data=f"pk;{year}"),
+			InlineKeyboardButton(
+				text=f"📦 {year} 上半年", callback_data=f"pk;{year}H1"),
+			InlineKeyboardButton(
+				text=f"📦 {year} 下半年", callback_data=f"pk;{year}H2"),
+		]]
+	)
+
+
 def import_to_legado_keyboard(link: str) -> InlineKeyboardMarkup:
 	return InlineKeyboardMarkup(
 		[[
