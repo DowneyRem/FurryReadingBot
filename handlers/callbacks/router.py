@@ -18,6 +18,7 @@ from handlers.callbacks.blacklist import (
 )
 from handlers.callbacks.review import apply_approve, apply_reject
 from handlers.callbacks.download import download
+from handlers.callbacks.pack import pack_period
 from handlers.callbacks.share import (
 	share_private,
 	share_public,
@@ -38,6 +39,9 @@ CANCEL_ACTIONS = {
 
 # 中转频道核验按钮：handler 自己 answer，非管理员要弹窗提示且不能动卡片
 REVIEW_ACTIONS = {"rfy", "rfn", "rby", "rbn", "rbt", "cfy", "cfn"}
+
+# 其它需要 handler 自己 answer（可能带 show_alert）的 action
+SELF_ANSWER_ACTIONS = {"pk"}
 
 # action -> handler：keyboards.py 产出的 action 必须在这里或 CANCEL_ACTIONS 中
 HANDLERS = {
@@ -70,6 +74,8 @@ HANDLERS = {
 	# 中转频道核验兽人小说：cfy 放行到兽人小说频道，cfn 不通过并结掉卡片
 	"cfy": share_transit_approve,
 	"cfn": share_transit_reject,
+	# 管理员打包 WebDAV 合集：pk;2026 / pk;2026H1 / pk;2026H2
+	"pk": pack_period,
 }
 
 
@@ -80,7 +86,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 	data = query.data
 	action, _, rest = data.partition(";")
-	if action not in REVIEW_ACTIONS:
+	if action not in REVIEW_ACTIONS and action not in SELF_ANSWER_ACTIONS:
 		await query.answer()
 
 	if action in CANCEL_ACTIONS:
