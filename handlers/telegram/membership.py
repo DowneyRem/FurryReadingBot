@@ -54,6 +54,13 @@ def transit_admin_policy(bot: Any) -> AdminPolicy:
 	return AdminPolicy(lambda user_id: get_transit_member_status(bot, user_id))
 
 
-def clear_membership_cache() -> None:
-	"""清空成员状态缓存；测试或手动改权限后立即生效用。"""
-	_cache.clear()
+def clear_membership_cache(user_id: str | int | None = None) -> None:
+	"""清空成员状态缓存；传 `user_id` 只清该用户。
+
+	测试或手动改权限后立即生效用；新成员刚被授权时也用它，
+	否则最长 60 秒内还会被当成普通成员。
+	"""
+	if user_id is None:
+		_cache.clear()
+		return
+	_cache.pop(str(user_id), None)

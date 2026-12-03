@@ -8,6 +8,7 @@ from telegram import LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.ext import (
 	Application,
+	ChatMemberHandler,
 	CommandHandler,
 	MessageHandler,
 	CallbackQueryHandler,
@@ -28,6 +29,10 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOG_FILE = "logs/bot.log"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
+# 轮询订阅的 update 类型：命令 / 私聊文字、按钮回调、成员变动。
+# Telegram 默认**不推送** `chat_member`（新成员加入、权限变化），
+# 不显式订阅的话「新成员进中转频道自动授权」永远不会触发。
+ALLOWED_UPDATES = ("message", "callback_query", "chat_member")
 logger = logging.getLogger(__name__)
 
 
@@ -57,15 +62,8 @@ async def post_shutdown(application: Application) -> None:
 	await close_http()
 
 
-def main() -> None:
-	setup_logging()
-	errors = config_errors()
-	if errors:
-		raise SystemExit("配置有误，请检查 .env：\n- " + "\n- ".join(errors))
-	clear_work_root()
-	# 标签接线：未识别写法 → data/unknown_tags.json（模型构造时自动留档）
-	install_tag_archive()
-	
+def build_app() -> Application:
+	"""装配 Application 与全部 handler；不联网、不启动轮询（方便装配测试）。"""
 	defaults = Defaults(
 		# parse_mode=ParseMode.HTML,  # 全局默认使用 HTML 解析（可选）
 		link_preview_options=LinkPreviewOptions(is_disabled=True),  # 全局默认关闭链接预览
@@ -111,12 +109,31 @@ def main() -> None:
 		)
 	)
 
+	# 中转频道：新成员加入后自动授予管理权限（除「添加新管理员」外全开）
+	app.add_handler(ChatMemberHandler(on_member_joined, ChatMemberHandler.CHAT_MEMBER))
+
 	app.add_handler(CallbackQueryHandler(button_callback))
 	app.add_error_handler(error_handler)
+	return app
+
+
+def main() -> None:
+	setup_logging()
+	errors = config_errors()
+	if errors:
+		raise SystemExit("配置有误，请检查 .env：\n- " + "\n- ".join(errors))
+	clear_work_root()
+	# 标签接线：未识别写法 → data/unknown_tags.json（模型构造时自动留档）
+	install_tag_archive()
+
+	app = build_app()
 
 	logger.info("Bot 启动中……")
 	print("Bot 启动中……")
-	app.run_polling(drop_pending_updates=False)
+	app.run_polling(
+		drop_pending_updates=False,
+		allowed_updates=ALLOWED_UPDATES,
+	)
 
 
 if __name__ == "__main__":

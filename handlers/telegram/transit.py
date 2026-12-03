@@ -53,11 +53,15 @@ async def send_transit_message(
 		context: ContextTypes.DEFAULT_TYPE,
 		text: str,
 		*,
-		reply_markup=None) -> bool:
-	"""把一条纯文本消息（管理员操作的留档回执）发进中转频道。
+		reply_markup=None,
+		parse_mode: str | None = None) -> bool:
+	"""把一条回执 / 留档消息发进中转频道。
 
 	失败（未配频道 / Telegram 报错）只记日志并返回 False：名单已经写盘，
 	不能因为回执发不出去就把操作算失败。
+
+	`parse_mode` 由调用方决定（如 ``ParseMode.HTML`` 用于带用户链接的文案）；
+	不做截断——传 HTML 时截断可能切坏标签，调用方保证内容长度合规。
 	"""
 	if not TRANSIT_CHANNEL:
 		logger.warning("未配置中转频道，回执无法发送")
@@ -67,6 +71,7 @@ async def send_transit_message(
 		await context.bot.send_message(
 			chat_id=TRANSIT_CHANNEL,
 			text=text,
+			parse_mode=parse_mode,
 			disable_web_page_preview=True,
 			reply_markup=reply_markup,
 		)
