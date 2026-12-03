@@ -563,6 +563,32 @@ def test_pack_command_reports_busy(monkeypatch) -> None:
 	assert "已有打包任务" in update.effective_message.notice.edits[-1][0]
 
 
+def test_pack_command_reports_unexpected_error(monkeypatch) -> None:
+	"""非 PackError 的未预期异常：日志 + 主动上报 + 用户回执。"""
+	patch_admin(monkeypatch)
+	reported: list = []
+
+	class BrokenService:
+		async def pack(self, period, *, force: bool = False):
+			raise RuntimeError("boom")
+
+	monkeypatch.setattr(pack_handler, "get_pack_service", BrokenService)
+	monkeypatch.setattr(
+		pack_handler, "report_unhandled_error",
+		lambda update, context, error: reported.append(error))
+	update = FakeUpdate()
+	context = FakeContext("26")
+
+	async def scenario() -> None:
+		await pack_handler.pack(update, context)
+		await asyncio.gather(*context.application.tasks)
+
+	asyncio.run(scenario())
+
+	assert len(reported) == 1
+	assert "打包失败" in update.effective_message.notice.edits[-1][0]
+
+
 def test_pack_callback_requires_admin(monkeypatch) -> None:
 	monkeypatch.setattr(
 		pack_callback, "transit_admin_policy",

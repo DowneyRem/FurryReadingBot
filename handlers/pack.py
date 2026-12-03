@@ -18,7 +18,11 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from handlers.telegram import transit_admin_policy, upload_file
+from handlers.telegram import (
+	report_unhandled_error,
+	transit_admin_policy,
+	upload_file,
+)
 from keyboards import pack_period_keyboard
 from services import (
 	PackBusyError,
@@ -115,6 +119,7 @@ async def _run_pack(
 		return
 	except Exception as error:
 		logger.exception("打包失败 period=%s", period.name)
+		report_unhandled_error(update, context, error)
 		await _edit(notice, FAILED.format(error=error))
 		return
 
