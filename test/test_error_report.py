@@ -1,4 +1,4 @@
-"""bot.error_handler + utils.error_report：错误上报文案、脱敏与限流。
+"""handlers.telegram.error_report + utils.error_report：错误上报文案、脱敏与限流。
 
 运行（在项目根目录）:
 	python -m pytest test/test_error_report.py -q
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
-import bot as bot_module
+import handlers.telegram.error_report as error_module
 from utils.error_report import (
 	MAX_REPORT_CHARS,
 	OMITTED,
@@ -84,7 +84,7 @@ def raise_and_capture(error: Exception) -> Exception:
 def run_handler(update, context) -> None:
 	"""跑 error_handler，并等待它排到后台的上报任务。"""
 	async def scenario() -> None:
-		await bot_module.error_handler(update, context)
+		await error_module.error_handler(update, context)
 		if context.application is not None and context.application.tasks:
 			await asyncio.gather(*context.application.tasks)
 
@@ -92,10 +92,11 @@ def run_handler(update, context) -> None:
 
 
 def patch_reporting(monkeypatch, *, channel="@transit", cooldown=600.0):
-	monkeypatch.setattr(bot_module, "ERROR_REPORT_CHANNEL", channel)
+	monkeypatch.setattr(error_module, "TRANSIT_CHANNEL", channel)
 	monkeypatch.setattr(
-		bot_module, "_error_reporter", ErrorReporter(signature_cooldown=cooldown))
-	monkeypatch.setattr(bot_module, "_ERROR_SECRETS", ("SECRET",))
+		error_module, "_error_reporter",
+		ErrorReporter(signature_cooldown=cooldown))
+	monkeypatch.setattr(error_module, "_ERROR_SECRETS", ("SECRET",))
 
 
 # ----- 文案与脱敏 -----

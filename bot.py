@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -17,16 +16,11 @@ from telegram.ext import (
 )
 
 from handlers import *
+from handlers.telegram import error_handler
 from config import *
 from infra.http import close_http
 from services.packaging import clear_work_root
 from services.tag_service import install_tag_archive
-from utils.error_report import (
-	ErrorReporter,
-	error_report_text,
-	error_signature,
-	redact_secrets,
-)
 
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -34,13 +28,7 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOG_FILE = "logs/bot.log"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
-# 错误上报复用中转频道；config 里 TRANSIT_CHANNEL 未配置时会自动回落 TEST_CHANNEL
-ERROR_REPORT_CHANNEL = TRANSIT_CHANNEL
 logger = logging.getLogger(__name__)
-# 同一异常 10 分钟内只报一次，全局 1 小时最多 20 条
-_error_reporter = ErrorReporter()
-# traceback 里可能带请求 URL / 登录态，上报前统一替换成 ***
-_ERROR_SECRETS = (BOT_TOKEN, PIXIV_COOKIE, WEBDAV_PASSWORD)
 
 
 def setup_logging() -> None:
@@ -62,41 +50,6 @@ def setup_logging() -> None:
 		format=LOG_FORMAT, level=logging.INFO, handlers=handlers, force=True)
 	# httpx 在 INFO 级别会打印带 BOT_TOKEN 的请求 URL
 	logging.getLogger("httpx").setLevel(logging.WARNING)
-
-
-async def send_error_report(context, text: str) -> None:
-	"""后台上报；失败只写日志，绝不影响 Bot 运行。"""
-	try:
-		await context.bot.send_message(
-			chat_id=ERROR_REPORT_CHANNEL,
-			text=text,
-			disable_web_page_preview=True,
-		)
-	except Exception:
-		logger.exception("错误上报发送失败")
-
-
-async def error_handler(update: object, context) -> None:
-	"""未捕获异常：写日志，并按限流把脱敏后的 traceback 发到中转频道。"""
-	logger.error("更新处理出错: %s", context.error, exc_info=context.error)
-	if not ERROR_REPORT_CHANNEL:
-		return
-	if not _error_reporter.should_send(error_signature(context.error)):
-		return
-
-	text = error_report_text(
-		update,
-		context.error,
-		suppressed=_error_reporter.take_suppressed(),
-		when=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-	)
-	application = getattr(context, "application", None)
-	if application is None:
-		logger.warning("没有 Application，错误上报已跳过")
-		return
-	# 后台上报：不让 Telegram 超时 / 限流拖慢 update 处理
-	application.create_task(
-		send_error_report(context, redact_secrets(text, _ERROR_SECRETS)))
 
 
 async def post_shutdown(application: Application) -> None:

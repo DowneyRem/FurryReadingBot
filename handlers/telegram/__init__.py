@@ -1,5 +1,10 @@
 """Telegram 适配器：回复、文件上传、中转频道发送、测试频道日志。"""
 
+from handlers.telegram.error_report import (
+	error_handler,
+	report_unhandled_error,
+	send_error_report,
+)
 from handlers.telegram.log_channel import log_to_test_channel
 from handlers.telegram.membership import (
 	clear_membership_cache,
@@ -22,10 +27,13 @@ __all__ = [
 	"chat_target",
 	"clear_membership_cache",
 	"delete_message",
+	"error_handler",
 	"get_transit_member_status",
 	"log_to_test_channel",
 	"reply",
+	"report_unhandled_error",
 	"send_blacklist_card",
+	"send_error_report",
 	"send_to_transit",
 	"send_transit_message",
 	"SentDocument",
