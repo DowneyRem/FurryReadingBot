@@ -6,8 +6,12 @@
 	python script/webdav_export.py --year 2026 --half 2   # 下半年 7~12 月
 	python script/webdav_export.py --year 2026            # 全年 1~12 月
 
-默认输出到 ``files/export/<根目录>_<年份><半年/全年>.zip``；
-``--no-zip`` 只下载目录，``--force`` 覆盖已存在的目录与 zip。
+默认输出到 ``files/export/<年份><半年/全年>.zip``，目录为同名文件夹。
+
+- **并发**：多个文件同时下载，``--concurrency`` 控制并发数（默认 4）。
+- **续传**：默认就是「续跑」——已完整的文件跳过，失败残留的 ``.part``
+  由 ``WebDAVClient.download`` 用 Range 接着下；重复执行即可补齐。
+- ``--no-zip`` 只下载目录；``--force`` 清空整个合集目录（含 ``.part``）重下。
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from infra.webdav import WebDAVClient, WebDAVConfig
 
 
 DEFAULT_OUT = ROOT / "files" / "export"
+DEFAULT_CONCURRENCY = 4
 
 
 def month_range(half: int | None) -> list[int]:
@@ -73,6 +78,19 @@ class ExportResult:
 	folder: Path
 	downloaded: int = 0
 	failed: tuple[str, ...] = ()
+	# 已完整落盘、本次直接跳过的文件数（续跑时通常就是这个数）
+	skipped: int = 0
+
+
+def _completed(target: Path, size: int | None) -> bool:
+	"""本地目标是否已完整：文件存在且（能拿到远端大小时）大小一致。"""
+	if not target.is_file():
+		return False
+	if size is None:
+		# 网盘没给 getcontentlength 时只能相信「目标文件存在即完整」：
+		# download() 只在全部字节写完并 os.replace 后才产生目标文件。
+		return True
+	return target.stat().st_size == size
 
 
 async def export(
@@ -82,10 +100,16 @@ async def export(
 	*,
 	no_zip: bool = False,
 	force: bool = False,
+	concurrency: int = DEFAULT_CONCURRENCY,
 	config: WebDAVConfig | None = None,
 	client_factory=WebDAVClient,
 ) -> ExportResult:
-	"""下载指定年份/半年的文件，按半年（或全年）打包。"""
+	"""下载指定年份/半年的文件，按半年（或全年）打包。
+
+	默认行为是「续跑」：已完整的文件跳过，残留的 ``.part`` 由
+	``WebDAVClient.download`` 用 Range 接着下；只有 ``force=True`` 才会
+	清空整个合集目录（含 ``.part``）重下。
+	"""
 	from config import WEBDAV_OFFICIAL_DIR
 
 	cfg = config if config is not None else build_config()
@@ -94,18 +118,38 @@ async def export(
 
 	name = collection_name(year, half)
 	folder = Path(out_dir) / name
-	if folder.exists():
-		if not force:
-			raise FileExistsError(f"目录已存在：{folder}（加 --force 覆盖）")
+	if force:
 		if folder.is_dir():
 			shutil.rmtree(folder)
-		else:
+		elif folder.exists():
 			folder.unlink()
+	elif folder.exists() and not folder.is_dir():
+		# 同名文件占着目录位，无法续传，直接清掉
+		folder.unlink()
 	folder.mkdir(parents=True, exist_ok=True)
 
 	client = client_factory(cfg)
+	sem = asyncio.Semaphore(max(1, concurrency))
+	lock = asyncio.Lock()
 	downloaded = 0
+	skipped = 0
 	failed: list[str] = []
+
+	async def fetch(entry, target: Path, month: int) -> None:
+		nonlocal downloaded
+		async with sem:
+			try:
+				await client.download(entry.path, target)
+			except Exception as error:
+				failed.append(f"{entry.path}: {error}")
+				async with lock:
+					print(f"[{month:02d}] 失败 {target.name}：{error}")
+				return
+			downloaded += 1
+			async with lock:
+				print(f"[{month:02d}] {target.name}")
+
+	tasks: list[asyncio.Task] = []
 	try:
 		for month in month_range(half):
 			month_path = cfg.remote(
@@ -117,25 +161,29 @@ async def export(
 				filename = safe_filename(
 					PurePosixPath(entry.path).name, max_len=120)
 				target = folder / f"{month:02d}" / filename
-				try:
-					await client.download(entry.path, target)
-				except Exception as error:
-					failed.append(f"{entry.path}: {error}")
-					print(f"[{month:02d}] 失败 {filename}：{error}")
+				if not force and _completed(target, entry.size):
+					skipped += 1
 					continue
-				downloaded += 1
-				print(f"[{month:02d}] {filename}")
+				tasks.append(asyncio.create_task(
+					fetch(entry, target, month)))
+		if tasks:
+			await asyncio.gather(*tasks)
 	finally:
+		if tasks:
+			for task in tasks:
+				task.cancel()
+			await asyncio.gather(*tasks, return_exceptions=True)
 		await client.close()
 
 	if no_zip:
-		return ExportResult(folder, folder, downloaded, tuple(failed))
+		return ExportResult(
+			folder, folder, downloaded, tuple(failed), skipped)
 
 	archive = folder.with_suffix(".zip")
 	if archive.exists():
 		archive.unlink()
-	await zip_folder(folder, zippath=archive)
-	return ExportResult(archive, folder, downloaded, tuple(failed))
+	await zip_folder(folder, zippath=archive, exclude_suffixes=(".part",))
+	return ExportResult(archive, folder, downloaded, tuple(failed), skipped)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -150,7 +198,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 	parser.add_argument(
 		"--no-zip", action="store_true", help="只下载，不打包 zip")
 	parser.add_argument(
-		"--force", action="store_true", help="覆盖已存在的目录 / zip")
+		"--force", action="store_true",
+		help="清空合集目录（含 .part 进度）后重新下载")
+	parser.add_argument(
+		"--concurrency", type=int, default=DEFAULT_CONCURRENCY,
+		help=f"并发下载数（默认 {DEFAULT_CONCURRENCY}）")
 	return parser.parse_args(argv)
 
 
@@ -160,18 +212,21 @@ def main(argv: list[str] | None = None) -> int:
 		result = asyncio.run(export(
 			args.year, args.half, args.out,
 			no_zip=args.no_zip, force=args.force,
+			concurrency=args.concurrency,
 		))
 	except Exception as error:
 		print(f"导出失败：{error}", file=sys.stderr)
 		return 1
 
-	if not result.downloaded:
+	if not result.downloaded and not result.skipped:
 		print("没有下载到文件", file=sys.stderr)
 		return 1
-	print(
-		f"共下载 {result.downloaded} 个文件"
-		+ (f"，失败 {len(result.failed)} 个" if result.failed else "")
-	)
+	summary = f"共下载 {result.downloaded} 个文件"
+	if result.skipped:
+		summary += f"，跳过 {result.skipped} 个已存在"
+	if result.failed:
+		summary += f"，失败 {len(result.failed)} 个"
+	print(summary)
 	print(f"输出：{result.path}")
 	return 1 if result.failed else 0
 

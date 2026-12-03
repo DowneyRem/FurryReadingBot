@@ -7,9 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import zipfile
 from pathlib import Path
-
-import pytest
 
 from infra.webdav import WebDAVConfig, WebDAVEntry
 from script.webdav_export import collection_name, export, month_range
@@ -24,29 +23,56 @@ class FakeClient:
 		self.config = config
 		self.list_calls: list[str] = []
 		self.downloads: list[str] = []
+		self.resumed: list[str] = []
+		self.failures: set[str] = set()
 		self.closed = False
+		# 并发观测：active 是当前在下载的文件数，max_active 是峰值
+		self.active = 0
+		self.max_active = 0
+		self.delay = 0.01
+
+	@staticmethod
+	def content(remote: str) -> bytes:
+		"""假文件内容就是远端路径；大小稳定，便于验证跳过逻辑。"""
+		return remote.encode("utf-8")
 
 	async def list(self, path: str) -> list[WebDAVEntry]:
 		self.list_calls.append(path)
 		month = path.rsplit("/", 1)[-1]
-		return [WebDAVEntry(f"{path}/a{month}.txt")]
+		remote = f"{path}/a{month}.txt"
+		return [WebDAVEntry(remote, size=len(self.content(remote)))]
 
 	async def download(self, remote: str, local: str | Path) -> Path:
-		self.downloads.append(remote)
-		path = Path(local)
-		path.parent.mkdir(parents=True, exist_ok=True)
-		path.write_text(remote, encoding="utf-8")
-		return path
+		self.active += 1
+		self.max_active = max(self.max_active, self.active)
+		try:
+			await asyncio.sleep(self.delay)
+			if remote in self.failures:
+				raise RuntimeError("模拟下载失败")
+			path = Path(local)
+			partial = path.with_name(path.name + ".part")
+			if partial.exists():
+				self.resumed.append(remote)
+			path.parent.mkdir(parents=True, exist_ok=True)
+			path.write_bytes(self.content(remote))
+			partial.unlink(missing_ok=True)
+			self.downloads.append(remote)
+			return path
+		finally:
+			self.active -= 1
 
 	async def close(self) -> None:
 		self.closed = True
 
 
-def make_factory() -> tuple[list[FakeClient], object]:
+def make_factory(
+	failures: set[str] | None = None,
+) -> tuple[list[FakeClient], object]:
 	clients: list[FakeClient] = []
 
 	def factory(config: WebDAVConfig) -> FakeClient:
 		client = FakeClient(config)
+		client.failures = set(failures or ())
 		clients.append(client)
 		return client
 
@@ -101,16 +127,89 @@ def test_export_no_zip_keeps_folder(tmp_path: Path) -> None:
 	assert result.downloaded == 6
 
 
-def test_export_refuses_existing_folder_without_force(tmp_path: Path) -> None:
-	target = tmp_path / "2026"
-	target.mkdir()
-	_, factory = make_factory()
+def test_export_skips_completed_files_on_rerun(tmp_path: Path) -> None:
+	"""默认续跑：已完整的文件不再下载。"""
+	folder = tmp_path / "2026H1"
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	target = folder / "01" / "a01.txt"
+	target.parent.mkdir(parents=True)
+	target.write_bytes(FakeClient.content(remote))
 
-	with pytest.raises(FileExistsError):
-		run(export(
-			2026, None, tmp_path, config=CONFIG, client_factory=factory))
-
-	# --force 才能覆盖
+	clients, factory = make_factory()
 	result = run(export(
-		2026, None, tmp_path, force=True, config=CONFIG, client_factory=factory))
-	assert result.downloaded == 12
+		2026, 1, tmp_path, config=CONFIG, client_factory=factory))
+
+	assert result.downloaded == 5
+	assert result.skipped == 1
+	assert remote not in clients[0].downloads
+	assert result.failed == ()
+
+
+def test_export_force_redownloads_completed_files(tmp_path: Path) -> None:
+	"""--force 清空合集目录，完整文件也要重下。"""
+	folder = tmp_path / "2026H1"
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	target = folder / "01" / "a01.txt"
+	target.parent.mkdir(parents=True)
+	target.write_bytes(FakeClient.content(remote))
+
+	clients, factory = make_factory()
+	result = run(export(
+		2026, 1, tmp_path, force=True, config=CONFIG, client_factory=factory))
+
+	assert result.downloaded == 6
+	assert result.skipped == 0
+	assert remote in clients[0].downloads
+
+
+def test_export_resumes_partial_file(tmp_path: Path) -> None:
+	"""残留 .part 会被接着下，完成后删除。"""
+	folder = tmp_path / "2026H1"
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	target = folder / "01" / "a01.txt"
+	target.parent.mkdir(parents=True)
+	partial = target.with_name(target.name + ".part")
+	partial.write_bytes(b"half")
+
+	clients, factory = make_factory()
+	result = run(export(
+		2026, 1, tmp_path, config=CONFIG, client_factory=factory))
+
+	assert result.downloaded == 6
+	assert remote in clients[0].resumed
+	assert not partial.exists()
+	assert target.read_bytes() == FakeClient.content(remote)
+
+
+def test_export_keeps_partial_on_failure(tmp_path: Path) -> None:
+	"""下载失败的 .part 必须保留，且不能被打进 zip。"""
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	target = tmp_path / "2026H1" / "01" / "a01.txt"
+	target.parent.mkdir(parents=True)
+	partial = target.with_name(target.name + ".part")
+	partial.write_bytes(b"half")
+
+	_, factory = make_factory({remote})
+	result = run(export(
+		2026, 1, tmp_path, config=CONFIG, client_factory=factory))
+
+	assert result.downloaded == 5
+	assert result.skipped == 0
+	assert len(result.failed) == 1
+	assert partial.exists()
+	assert partial.read_bytes() == b"half"
+	with zipfile.ZipFile(result.path) as archive:
+		assert not any(
+			name.endswith(".part") for name in archive.namelist())
+
+
+def test_export_downloads_concurrently(tmp_path: Path) -> None:
+	"""并发数不超过指定值，且确实并行。"""
+	clients, factory = make_factory()
+
+	result = run(export(
+		2026, 1, tmp_path, concurrency=3,
+		config=CONFIG, client_factory=factory))
+
+	assert result.downloaded == 6
+	assert 1 < clients[0].max_active <= 3

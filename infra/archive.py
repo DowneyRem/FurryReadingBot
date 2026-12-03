@@ -157,6 +157,7 @@ def _zip_folder(
 	zippath: str | Path | None = None,
 	comment: str = "",
 	delete: bool = False,
+	exclude_suffixes: tuple[str, ...] = (),
 ) -> Path:
 	"""
 	压缩文件夹及其子文件；使用 pyzipper 可用 AES256 加密。
@@ -167,6 +168,7 @@ def _zip_folder(
 		zippath: 指定生成的 zip 路径；为空则为「文件夹名.zip」。
 		comment: 压缩文件注释。
 		delete: 为 True 时，压缩完成后删除源文件夹。
+		exclude_suffixes: 跳过的文件后缀（小写、带点），如 ``(".part",)``。
 
 	Returns:
 		生成的 zip 文件路径。
@@ -184,8 +186,11 @@ def _zip_folder(
 	with _open_zip(out, password=password) as z:
 		_apply_password_and_comment(z, password, comment)
 		for f in folder.rglob("*"):
-			if f.is_file():
-				z.write(f, arcname=str(f.relative_to(parent)))
+			if not f.is_file():
+				continue
+			if exclude_suffixes and f.suffix.lower() in exclude_suffixes:
+				continue
+			z.write(f, arcname=str(f.relative_to(parent)))
 
 	if delete:
 		import shutil
@@ -417,8 +422,9 @@ async def zip_folder(
 	zippath: str | Path | None = None,
 	comment: str = "",
 	delete: bool = False,
+	exclude_suffixes: tuple[str, ...] = (),
 ) -> Path:
-	"""异步压缩文件夹及其子文件。"""
+	"""异步压缩文件夹及其子文件（可跳过指定后缀）。"""
 	return await asyncio.to_thread(
 		_zip_folder,
 		folder,
@@ -426,6 +432,7 @@ async def zip_folder(
 		zippath=zippath,
 		comment=comment,
 		delete=delete,
+		exclude_suffixes=exclude_suffixes,
 	)
 
 
