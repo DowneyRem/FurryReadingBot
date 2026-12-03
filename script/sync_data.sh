@@ -12,6 +12,18 @@ if [[ ! -d "$DATA_DIR/.git" ]]; then
 fi
 cd "$DATA_DIR" || exit 1
 
+# 数据仓库固定使用 data 分支。提交在别的分支却 push data 会静默丢提交，
+# 所以先确认当前分支；detached HEAD 也在这里拦下。
+SYNC_BRANCH="data"
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" || {
+  echo "无法确定数据仓库当前分支，已放弃同步。"
+  exit 3
+}
+if [[ "$CURRENT_BRANCH" != "$SYNC_BRANCH" ]]; then
+  echo "数据仓库当前分支是 $CURRENT_BRANCH，不是 $SYNC_BRANCH，已放弃同步。"
+  exit 3
+fi
+
 # 无人值守：git 不能停下来等账号密码
 export GIT_TERMINAL_PROMPT=0
 export GCM_INTERACTIVE=never
@@ -45,7 +57,7 @@ if [[ -n "$changes" ]]; then
   git -c user.name="github-actions[bot]" \
       -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
       commit -m "同步数据：$(date '+%Y-%m-%d %H:%M:%S')" || exit 3
-elif [[ -z "$(git log --oneline origin/data..HEAD 2>/dev/null)" ]]; then
+elif [[ -z "$(git log --oneline "origin/$SYNC_BRANCH..HEAD" 2>/dev/null)" ]]; then
   echo "没有发现数据变动，跳过同步。"
   exit 0
 else
@@ -54,13 +66,13 @@ else
 fi
 
 # 3. 先拉远端（rebase）再推；拉取失败就回滚，本地提交仍然保留
-if ! git pull origin data --rebase; then
+if ! git pull origin "$SYNC_BRANCH" --rebase; then
   echo "拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。"
   git rebase --abort 2>/dev/null
   exit 4
 fi
-·
-if ! git push origin data; then
+
+if ! git push origin "$SYNC_BRANCH"; then
   echo "推送到私有仓库失败，请检查网络或凭据配置。"
   exit 5
 fi

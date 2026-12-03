@@ -28,6 +28,15 @@ if (-not (Test-Path -LiteralPath (Join-Path $dataDir '.git'))) {
     exit 1
 }
 
+# 数据仓库固定使用 data 分支。提交在别的分支却 push data 会静默丢提交，
+# 所以先确认当前分支；detached HEAD 也在这里拦下。
+$syncBranch = 'data'
+$currentBranch = git rev-parse --abbrev-ref HEAD
+if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $syncBranch) {
+    Write-Output "数据仓库当前分支是 $currentBranch，不是 $syncBranch，已放弃同步。"
+    exit 3
+}
+
 # 0. 互斥锁：定时任务与 /sync 可能同时触发，用「独占打开锁文件」串行，等不到就跳过。
 #    锁文件放在 .git 里，不会出现在 git status 中，也就不会被提交。
 $lockPath = Join-Path $dataDir '.git\sync.lock'
@@ -66,7 +75,7 @@ try {
     }
     else {
         $unpushed = ''
-        try { $unpushed = git log --oneline 'origin/data..HEAD' 2>$null } catch { $unpushed = '' }
+        try { $unpushed = git log --oneline "origin/$syncBranch..HEAD" 2>$null } catch { $unpushed = '' }
         if (-not $unpushed) {
             Write-Output '没有发现数据变动，跳过同步。'
             exit 0
@@ -76,7 +85,7 @@ try {
     }
 
     # 3. 先拉远端（rebase）再推；拉取失败就回滚，本地提交仍然保留
-    git pull origin data --rebase
+    git pull origin $syncBranch --rebase
     if ($LASTEXITCODE -ne 0) {
         Write-Output '拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。'
         # rebase 可能根本没开始（例如远端不存在）；失败不能盖掉 exit 4
@@ -84,7 +93,7 @@ try {
         exit 4
     }
 
-    git push origin data
+    git push origin $syncBranch
     if ($LASTEXITCODE -ne 0) {
         Write-Output '推送到私有仓库失败，请检查网络或凭据配置。'
         exit 5
