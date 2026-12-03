@@ -107,7 +107,7 @@ def test_check_without_any_chat(monkeypatch) -> None:
 	run(start_module.check_cmd(update, FakeContext()))
 
 	assert update.effective_message.replies == [
-		"⚠️ 没有可检测的聊天：.env 里没有配置任何频道 / 群组"]
+		"⚠️ 没有可检测的频道：.env 里没有配置任何频道"]
 
 
 def test_check_needs_no_admin_rights(monkeypatch) -> None:

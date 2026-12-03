@@ -68,9 +68,9 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def check_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	"""/check：逐个聊天报 Bot 的权限（不校验管理员）。
 
-	和启动自检的区别：`.env` 里配置的所有频道 / 群组都看，权限齐不齐都回；
-	齐全只回一行「✅ 权限齐全」，缺权限只列缺的那几项。
-	没配任何聊天时回一句提示，不去查 Telegram。
+	和启动自检的区别：`.env` 里配置的所有频道（正式 / 中转 / 测试）都看，
+	权限齐不齐都回；齐全只回一行「✅ 权限齐全」，缺权限只列缺的那几项。
+	没配任何频道时回一句提示，不去查 Telegram。
 	"""
 	message = update.effective_message
 	if message is None:
@@ -79,7 +79,7 @@ async def check_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	entries = await all_chats_rights(context.bot)
 	if not entries:
 		await message.reply_text(
-			"⚠️ 没有可检测的聊天：.env 里没有配置任何频道 / 群组")
+			"⚠️ 没有可检测的频道：.env 里没有配置任何频道")
 		return
 	await message.reply_text(chats_report_text(entries))
 

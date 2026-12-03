@@ -7,8 +7,8 @@
 权限项（频道 4 项）：发送消息 / 编辑消息 / 删除消息 / 添加管理员；
 群组没有「发送消息」「编辑消息」两个开关，只查剩下的两项。
 
-`/check` 用 `configured_chats()` 逐个查 `.env` 里配置的频道 / 群组：
-齐全的只回一行「✅ 权限齐全」，缺权限的只列缺的那几项。
+`/check` 用 `configured_chats()` 逐个查 `.env` 里配置的频道（正式 / 中转 / 测试，
+群组暂不查）：齐全的只回一行「✅ 权限齐全」，缺权限的只列缺的那几项。
 """
 
 from __future__ import annotations
@@ -16,14 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from config import (
-	FURRY_NOVELS,
-	FURRY_READING,
-	FURRY_READING_NEW_GROUP,
-	TEST_CHANNEL,
-	TEST_GROUP,
-	TRANSIT_CHANNEL,
-)
+from config import FURRY_NOVELS, FURRY_READING, TEST_CHANNEL, TRANSIT_CHANNEL
 from handlers.telegram.admin import chat_type_name
 from handlers.telegram.transit import send_transit_text
 from policy.admin import is_admin_status
@@ -87,15 +80,16 @@ def chat_label(chat: Any, fallback: str | int) -> str:
 
 
 def configured_chats() -> list[str]:
-	"""`/check` 要查的聊天：`.env` 里配置过的频道 / 群组，去重且顺序固定。
+	"""`/check` 要查的频道：`.env` 里配置过的，去重且顺序固定。
 
-	检查顺序：正式频道 → 中转 → 测试 → 群组；`TRANSIT_CHANNEL` 回退到
-	`TEST_CHANNEL` 时两者相同，靠这里的去重避免重复查。
+	顺序：正式频道 → 中转 → 测试；`TRANSIT_CHANNEL` 回退到 `TEST_CHANNEL`
+	时两者相同，靠这里的去重避免重复查。
+
+	群组（`FURRY_READING_NEW_GROUP` / `TEST_GROUP`）暂不检查：分享用的群组
+	里 Bot 通常只是普通成员，「删除消息 / 添加管理员」缺了也正常，报出来是噪音。
 	"""
 	chats: list[str] = []
-	for raw in (
-			FURRY_READING, FURRY_NOVELS, TRANSIT_CHANNEL,
-			TEST_CHANNEL, FURRY_READING_NEW_GROUP, TEST_GROUP):
+	for raw in (FURRY_READING, FURRY_NOVELS, TRANSIT_CHANNEL, TEST_CHANNEL):
 		key = str(raw or "").strip()
 		if key and key not in chats:
 			chats.append(key)

@@ -106,17 +106,24 @@ def test_transit_rights_returns_none_without_channel(monkeypatch) -> None:
 
 
 def test_configured_chats_dedupes_and_keeps_order(monkeypatch) -> None:
-	"""`/check` 遍历的聊天：正式 → 中转 → 测试 → 群组，重复只算一次。"""
+	"""`/check` 遍历的频道：正式 → 中转 → 测试，重复只算一次。"""
 	for name, value in (
 			("FURRY_READING", "-1001"),
 			("FURRY_NOVELS", "-1002"),
 			("TRANSIT_CHANNEL", "-1003"),
-			("TEST_CHANNEL", "-1003"),  # 中转回退到测试频道，值相同
-			("FURRY_READING_NEW_GROUP", "-1004"),
-			("TEST_GROUP", "")):
+			("TEST_CHANNEL", "-1003")):  # 中转回退到测试频道，值相同
 		monkeypatch.setattr(permissions, name, value)
 
-	assert permissions.configured_chats() == ["-1001", "-1002", "-1003", "-1004"]
+	assert permissions.configured_chats() == ["-1001", "-1002", "-1003"]
+
+
+def test_configured_chats_includes_test_channel(monkeypatch) -> None:
+	"""只有测试频道配置了也要查（群组暂不加入清单）。"""
+	for name in ("FURRY_READING", "FURRY_NOVELS", "TRANSIT_CHANNEL"):
+		monkeypatch.setattr(permissions, name, "")
+	monkeypatch.setattr(permissions, "TEST_CHANNEL", "-1009")
+
+	assert permissions.configured_chats() == ["-1009"]
 
 
 def test_chats_report_text_lists_only_missing() -> None:
