@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 
-from telegram.ext import Application, ChatMemberHandler
+from telegram.ext import Application, ChatMemberHandler, CommandHandler
 
 import bot
 from config import CONCURRENT_UPDATES
@@ -53,6 +53,19 @@ def test_transit_rights_check_is_registered(monkeypatch) -> None:
 	app = build_test_app(monkeypatch)
 
 	assert app.post_init is bot.check_transit_rights
+
+
+def test_check_command_is_registered(monkeypatch) -> None:
+	"""/check 要能收到（不校验管理员，但必须有 handler）。"""
+	app = build_test_app(monkeypatch)
+	callbacks = [
+		handler.callback
+		for group in app.handlers.values()
+		for handler in group
+		if isinstance(handler, CommandHandler) and "check" in handler.commands
+	]
+
+	assert callbacks == [bot.check_cmd]
 
 
 def test_transit_join_handler_is_registered(monkeypatch) -> None:

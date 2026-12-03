@@ -57,31 +57,45 @@ def rights_report(member: Any, chat_type: Any) -> list[tuple[bool, str]]:
 
 
 def report_text(report: list[tuple[bool, str]]) -> str:
-	"""`⚠️ 标题 + ✅ / ❌ 清单`；只在缺权限时才发，所以标题直接写结论。"""
-	lines = ["⚠️ Bot 在中转频道权限不足", ""]
+	"""`标题 + ✅ / ❌ 清单`；标题按结果变化，启动自检和 `/check` 共用。"""
+	missing = [label for ok, label in report if not ok]
+	title = (
+		f"⚠️ Bot 在中转频道权限不足（缺 {len(missing)} 项）" if missing
+		else "✅ Bot 在中转频道权限齐全")
+	lines = [title, ""]
 	lines.extend(f"{'✅' if ok else '❌'} {label}" for ok, label in report)
 	return "\n".join(lines)
+
+
+async def transit_rights(bot: Any) -> list[tuple[bool, str]] | None:
+	"""查 Bot 自己在中转频道的权限；未配频道 / 查询失败返回 None。"""
+	if not TRANSIT_CHANNEL:
+		return None
+
+	try:
+		chat = await bot.get_chat(TRANSIT_CHANNEL)
+		member = await bot.get_chat_member(TRANSIT_CHANNEL, bot.id)
+	except Exception:
+		logger.warning("中转频道权限查询失败", exc_info=True)
+		return None
+	return rights_report(member, getattr(chat, "type", None))
 
 
 async def check_transit_rights(application: Any) -> None:
 	"""`post_init`：启动时自检中转频道权限，缺了就在频道里发清单。
 
 	自检失败（查不到频道 / 不是管理员看不到成员）只记日志，绝不能拦住启动：
-	Bot 起不来，管理员连这条提示都看不到。
+	Bot 起不来，管理员连这条提示都看不到。权限全齐时只记日志、不发消息。
 	"""
 	bot = application.bot
 	if not TRANSIT_CHANNEL:
 		logger.info("未配置中转频道，跳过权限自检")
 		return
 
-	try:
-		chat = await bot.get_chat(TRANSIT_CHANNEL)
-		member = await bot.get_chat_member(TRANSIT_CHANNEL, bot.id)
-	except Exception:
-		logger.warning("中转频道权限自检失败", exc_info=True)
+	report = await transit_rights(bot)
+	if report is None:
 		return
 
-	report = rights_report(member, getattr(chat, "type", None))
 	missing = [label for ok, label in report if not ok]
 	if not missing:
 		logger.info("中转频道权限自检通过")

@@ -85,10 +85,24 @@ def test_report_text_marks_each_item() -> None:
 	text = permissions.report_text([(True, "发送消息"), (False, "添加管理员")])
 
 	assert text == (
-		"⚠️ Bot 在中转频道权限不足\n"
+		"⚠️ Bot 在中转频道权限不足（缺 1 项）\n"
 		"\n"
 		"✅ 发送消息\n"
 		"❌ 添加管理员")
+
+
+def test_report_text_all_ok_header() -> None:
+	"""全齐时标题变成「权限齐全」，`/check` 用它直接回给用户。"""
+	text = permissions.report_text([(True, "发送消息"), (True, "添加管理员")])
+
+	assert text.startswith("✅ Bot 在中转频道权限齐全\n")
+	assert "❌" not in text
+
+
+def test_transit_rights_returns_none_without_channel(monkeypatch) -> None:
+	monkeypatch.setattr(permissions, "TRANSIT_CHANNEL", "")
+
+	assert run(permissions.transit_rights(FakeBot())) is None
 
 
 def test_all_rights_present_sends_nothing(monkeypatch) -> None:

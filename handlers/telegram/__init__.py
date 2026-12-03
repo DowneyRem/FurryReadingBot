@@ -12,7 +12,11 @@ from handlers.telegram.membership import (
 	transit_admin_policy,
 )
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
-from handlers.telegram.permissions import check_transit_rights
+from handlers.telegram.permissions import (
+	check_transit_rights,
+	report_text,
+	transit_rights,
+)
 from handlers.telegram.reply import reply
 from handlers.telegram.takedown import chat_target, delete_message, takedown_author
 from handlers.telegram.transit import (
@@ -37,6 +41,7 @@ __all__ = [
 	"log_to_test_channel",
 	"promote_to_transit_admin",
 	"reply",
+	"report_text",
 	"report_unhandled_error",
 	"send_blacklist_card",
 	"send_error_report",
@@ -47,5 +52,6 @@ __all__ = [
 	"takedown_author",
 	"transit_admin_policy",
 	"transit_author_caption",
+	"transit_rights",
 	"upload_file",
 ]

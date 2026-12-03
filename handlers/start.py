@@ -4,7 +4,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import FURRY_READING
-from handlers.telegram import transit_admin_policy
+from handlers.telegram import report_text, transit_admin_policy, transit_rights
 
 
 USER_COMMANDS = (
@@ -18,9 +18,10 @@ USER_COMMANDS = (
 )
 ADMIN_COMMANDS = (
 	"以下功能仅管理可用：",
+	"/check 检测 Bot 权限",
+	"/review 推送待审核申请",
 	"/sync [data|linpx] 同步运行数据",
 	"/pack [26|26H1|2601] 打包小说合集",
-	"/review 推送待审核申请",
 	"/blackadd 添加黑名单（主页链接）",
 	"/furryadd 添加兽人作者（主页链接）",
 	"/blackremove 移出黑名单（主页链接）",
@@ -58,6 +59,24 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		decision = await transit_admin_policy(context.bot).check(user.id)
 		is_admin = decision.allowed
 	await message.reply_text(help_text(is_admin=is_admin))
+
+
+async def check_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+	"""/check：把 Bot 在中转频道的权限清单发出来（不校验管理员）。
+
+	和启动自检的区别：权限齐不齐都发，方便随时确认；
+	没配频道 / 查不到时回一句提示，不写频道。
+	"""
+	message = update.effective_message
+	if message is None:
+		return
+
+	report = await transit_rights(context.bot)
+	if report is None:
+		await message.reply_text(
+			"⚠️ 查不到中转频道权限：未配置频道，或 Bot 不在频道里")
+		return
+	await message.reply_text(report_text(report))
 
 
 async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

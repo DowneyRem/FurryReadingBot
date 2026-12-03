@@ -87,6 +87,8 @@ def build_app() -> Application:
 	app.add_handler(CommandHandler("help", help_cmd))
 	app.add_handler(CommandHandler("ping", ping))
 	app.add_handler(CommandHandler("sponsor", sponsor))
+	# /check：查 Bot 在中转频道的权限，谁都能发（不在 /help 的公开段展示）
+	app.add_handler(CommandHandler("check", check_cmd))
 	app.add_handler(CommandHandler("down", download))
 	app.add_handler(CommandHandler("review", review))
 	app.add_handler(CommandHandler("sync", sync))

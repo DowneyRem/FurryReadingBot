@@ -88,6 +88,12 @@ def test_admin_help_shows_all_commands() -> None:
 	assert text.splitlines()[len(USER_COMMANDS)] == ""
 
 
+def test_check_command_only_listed_in_admin_section() -> None:
+	"""`/check` 不需要管理权限，但只在管理段展示。"""
+	assert "/check 检测 Bot 权限" in help_text(is_admin=True)
+	assert "/check 检测 Bot 权限" not in help_text(is_admin=False)
+
+
 def test_help_command_hides_admin_commands_for_member(monkeypatch) -> None:
 	patch(monkeypatch, allowed=False, status="member")
 	update = FakeUpdate()
