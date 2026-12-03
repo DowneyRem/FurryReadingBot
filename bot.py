@@ -17,7 +17,7 @@ from telegram.ext import (
 )
 
 from handlers import *
-from handlers.telegram import error_handler
+from handlers.telegram import check_transit_rights, error_handler
 from config import *
 from infra.http import close_http
 from services.packaging import clear_work_root
@@ -71,11 +71,13 @@ def build_app() -> Application:
 	# 构建应用（v20+ 的核心对象）
 	# concurrent_updates：update 并行处理；用 config 里的有界值，不用 True（True = 256 路）
 	# post_shutdown：退出时关掉复用的 aiohttp 会话（v20+ 只能通过 builder 传，不是 setter）
+	# post_init：启动时自检中转频道权限，缺了就在频道里发 ✅ / ❌ 清单
 	app = (
 		Application.builder()
 		.token(BOT_TOKEN)
 		.defaults(defaults)
 		.concurrent_updates(CONCURRENT_UPDATES)
+		.post_init(check_transit_rights)
 		.post_shutdown(post_shutdown)
 		.build()
 	)

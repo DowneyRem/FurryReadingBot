@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -49,26 +50,26 @@ async def send_to_transit(
 		return False
 
 
-async def send_transit_message(
-		context: ContextTypes.DEFAULT_TYPE,
+async def send_transit_text(
+		bot: Any,
 		text: str,
 		*,
 		reply_markup=None,
 		parse_mode: str | None = None) -> bool:
-	"""把一条回执 / 留档消息发进中转频道。
+	"""把一条文本消息发进中转频道；失败（未配频道 / Telegram 报错）只记日志。
 
-	失败（未配频道 / Telegram 报错）只记日志并返回 False：名单已经写盘，
-	不能因为回执发不出去就把操作算失败。
+	调用方分两种：handler 用 `send_transit_message`（手里有 context），
+	启动自检这类没有 context 的地方直接用这个函数。
 
 	`parse_mode` 由调用方决定（如 ``ParseMode.HTML`` 用于带用户链接的文案）；
 	不做截断——传 HTML 时截断可能切坏标签，调用方保证内容长度合规。
 	"""
 	if not TRANSIT_CHANNEL:
-		logger.warning("未配置中转频道，回执无法发送")
+		logger.warning("未配置中转频道，消息无法发送")
 		return False
 
 	try:
-		await context.bot.send_message(
+		await bot.send_message(
 			chat_id=TRANSIT_CHANNEL,
 			text=text,
 			parse_mode=parse_mode,
@@ -77,8 +78,22 @@ async def send_transit_message(
 		)
 		return True
 	except Exception:
-		logger.exception("中转频道回执发送失败")
+		logger.exception("中转频道消息发送失败")
 		return False
+
+
+async def send_transit_message(
+		context: ContextTypes.DEFAULT_TYPE,
+		text: str,
+		*,
+		reply_markup=None,
+		parse_mode: str | None = None) -> bool:
+	"""把一条回执 / 留档消息发进中转频道（`context.bot` 转给 `send_transit_text`）。
+
+	失败只记日志并返回 False：名单已经写盘，不能因为回执发不出去就把操作算失败。
+	"""
+	return await send_transit_text(
+		context.bot, text, reply_markup=reply_markup, parse_mode=parse_mode)
 
 
 def blacklist_caption(record: JsonDict) -> str:

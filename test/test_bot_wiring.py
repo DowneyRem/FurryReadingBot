@@ -22,24 +22,21 @@ import bot
 from config import CONCURRENT_UPDATES
 
 
-def make_app() -> Application:
-	"""和 bot.main() 一样的装配方式（只是换成假 Token，不联网）。"""
-	return (
-		Application.builder()
-		.token("123456:AAFakeTokenForWiringTest")
-		.concurrent_updates(CONCURRENT_UPDATES)
-		.post_shutdown(bot.post_shutdown)
-		.build()
-	)
+def build_test_app(monkeypatch) -> Application:
+	"""和 `bot.main()` 走同一套 `build_app()`，只把 Token 换成假的（不联网）。"""
+	monkeypatch.setattr(bot, "BOT_TOKEN", "123456:AAFakeTokenForWiringTest")
+	return bot.build_app()
 
 
-def test_concurrent_updates_is_bounded() -> None:
+def test_concurrent_updates_is_bounded(monkeypatch) -> None:
 	assert CONCURRENT_UPDATES >= 1
-	assert make_app().update_processor.max_concurrent_updates == CONCURRENT_UPDATES
+	assert (
+		build_test_app(monkeypatch).update_processor.max_concurrent_updates
+		== CONCURRENT_UPDATES)
 
 
-def test_post_shutdown_is_registered() -> None:
-	app = make_app()
+def test_post_shutdown_is_registered(monkeypatch) -> None:
+	app = build_test_app(monkeypatch)
 
 	assert app.post_shutdown is not None
 	# 没有活跃会话时应安全空跑（close_http 按事件循环取会话）
@@ -51,11 +48,16 @@ def test_chat_member_updates_are_subscribed() -> None:
 	assert "chat_member" in bot.ALLOWED_UPDATES
 
 
+def test_transit_rights_check_is_registered(monkeypatch) -> None:
+	"""启动自检挂在 `post_init` 上（PTB 里同样只能通过 builder 传）。"""
+	app = build_test_app(monkeypatch)
+
+	assert app.post_init is bot.check_transit_rights
+
+
 def test_transit_join_handler_is_registered(monkeypatch) -> None:
 	"""`build_app()` 要挂上中转频道新成员的处理函数（否则事件收到也没人管）。"""
-	monkeypatch.setattr(bot, "BOT_TOKEN", "123456:AAFakeTokenForWiringTest")
-
-	app = bot.build_app()
+	app = build_test_app(monkeypatch)
 	callbacks = [
 		handler.callback
 		for group in app.handlers.values()

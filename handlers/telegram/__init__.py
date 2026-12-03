@@ -1,4 +1,4 @@
-"""Telegram 适配器：回复、文件上传、中转频道发送、测试频道日志。"""
+"""Telegram 适配器：回复、文件上传、中转频道发送、测试频道日志、成员状态与授权。"""
 
 from handlers.telegram.error_report import (
 	error_handler,
@@ -12,6 +12,7 @@ from handlers.telegram.membership import (
 	transit_admin_policy,
 )
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
+from handlers.telegram.permissions import check_transit_rights
 from handlers.telegram.reply import reply
 from handlers.telegram.takedown import chat_target, delete_message, takedown_author
 from handlers.telegram.transit import (
@@ -19,6 +20,7 @@ from handlers.telegram.transit import (
 	send_blacklist_card,
 	send_to_transit,
 	send_transit_message,
+	send_transit_text,
 	transit_author_caption,
 )
 from handlers.telegram.upload import SentDocument, upload_file
@@ -27,6 +29,7 @@ __all__ = [
 	"admin_rights",
 	"blacklist_caption",
 	"chat_target",
+	"check_transit_rights",
 	"clear_membership_cache",
 	"delete_message",
 	"error_handler",
@@ -39,6 +42,7 @@ __all__ = [
 	"send_error_report",
 	"send_to_transit",
 	"send_transit_message",
+	"send_transit_text",
 	"SentDocument",
 	"takedown_author",
 	"transit_admin_policy",
