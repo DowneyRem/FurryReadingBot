@@ -1,4 +1,9 @@
-"""管理员命令：`/sync` 抓 Linpx 推荐作者 + 把 `data/` 里的运营数据提交到私有仓库。
+"""管理员命令：`/sync [data|linpx]` 把 `data/` 里的运营数据提交到私有仓库。
+
+两种模式（参数大小写不敏感，省略参数等于 `data`）：
+
+  - `/sync`、`/sync data`：只提交运营数据，不联网；
+  - `/sync linpx`：先抓 Linpx 推荐作者并入兽人作者名单，再提交。
 
 权限与 `/review` 一致：只认**中转频道**的 `creator` / `administrator`
 （`AdminPolicy`，默认拒绝）。这样改管理员只需在 Telegram 里调频道权限。
@@ -25,8 +30,28 @@ logger = logging.getLogger(__name__)
 MAX_OUTPUT = 1500
 # 非管理员的统一回复；与 `/review` 的措辞保持一致
 DENIED = "⚠️ 仅中转频道管理员可以同步运营数据"
-# 两步（抓推荐作者 + 提交）都在同一个「⏳」消息里等，先说清楚在做什么
-NOTICE = "⏳ 正在抓取 Linpx 推荐作者并同步运营数据到私有仓库…"
+# 两种模式：data 只提交运营数据，linpx 先合并推荐作者再提交
+MODE_DATA = "data"
+MODE_LINPX = "linpx"
+DEFAULT_MODE = MODE_DATA
+# 合法模式 → 是否先抓 Linpx 推荐作者；校验与 handler 的取值共用这张表
+SYNC_MODES = {MODE_DATA: False, MODE_LINPX: True}
+SYNC_USAGE = "\n".join([
+	"用法：/sync [data|linpx]",
+	"/sync 或 /sync data：同步运营数据到私有仓库",
+	"/sync linpx：抓取 Linpx 推荐作者并入名单后同步",
+])
+# 两种模式都在同一个「⏳」消息里等，先说清楚在做什么
+NOTICE_DATA = "⏳ 正在同步运营数据到私有仓库…"
+NOTICE_LINPX = "⏳ 正在抓取 Linpx 推荐作者并同步运营数据到私有仓库…"
+
+
+def parse_sync_mode(args: list[str] | None) -> str | None:
+	"""解析 `/sync` 的参数：省略时为 data，大小写不敏感；无法识别返回 None。"""
+	if not args:
+		return DEFAULT_MODE
+	mode = args[0].strip().lower()
+	return mode if mode in SYNC_MODES else None
 
 
 def format_sync_result(result: SyncResult) -> str:
@@ -70,7 +95,7 @@ def _output(text: str) -> str:
 
 
 async def sync(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/sync：仅限管理员，先合并 Linpx 推荐作者，再把运营数据提交到私有仓库。"""
+	"""/sync [data|linpx]：仅限管理员；默认只提交运营数据，linpx 模式先合并推荐作者。"""
 	message = update.effective_message
 	user = update.effective_user
 	if message is None or user is None:
@@ -83,12 +108,20 @@ async def sync(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		await message.reply_text(DENIED)
 		return
 
-	notice = await message.reply_text(NOTICE)
-	result = await SyncDataService().sync(import_author=True)
+	mode = parse_sync_mode(context.args)
+	if mode is None:
+		logger.warning("未知的同步模式 user=%s args=%s", user.id, context.args)
+		await message.reply_text(SYNC_USAGE)
+		return
+
+	import_author = SYNC_MODES[mode]
+	notice = await message.reply_text(
+		NOTICE_LINPX if import_author else NOTICE_DATA)
+	result = await SyncDataService().sync(import_author=import_author)
 	linpx = result.linpx
 	logger.info(
-		"数据同步请求 user=%s ok=%s code=%s skipped=%s linpx=%s/%s",
-		user.id, result.ok, result.returncode, result.skipped,
+		"数据同步请求 user=%s mode=%s ok=%s code=%s skipped=%s linpx=%s/%s",
+		user.id, mode, result.ok, result.returncode, result.skipped,
 		linpx.added if linpx else "-", "ok" if (linpx and linpx.ok) else "fail",
 	)
 

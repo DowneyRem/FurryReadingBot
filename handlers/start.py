@@ -18,7 +18,7 @@ USER_COMMANDS = (
 )
 ADMIN_COMMANDS = (
 	"以下功能仅管理可用：",
-	"/sync 同步运营数据",
+	"/sync [data|linpx] 同步运营数据（linpx 先抓推荐作者）",
 	"/review 推送待审核申请",
 	"/blackadd 添加黑名单（主页链接）",
 	"/furryadd 添加兽人作者（主页链接）",

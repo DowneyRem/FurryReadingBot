@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import importlib
 
-from handlers.sync import format_sync_result, sync as sync_command
+import pytest
+
+from handlers.sync import format_sync_result, parse_sync_mode, sync as sync_command
 from policy.admin import AdminDecision, AdminPolicy
 from services import SyncResult
 from services.import_author_service import ImportAuthorResult
@@ -60,6 +62,10 @@ class FakeUpdate:
 class FakeContext:
 	bot = object()
 
+	def __init__(self, *args: str) -> None:
+		# Telegram 把 `/sync linpx` 拆成 context.args；省略参数时为空列表
+		self.args = list(args)
+
 
 class FakeService:
 	"""记录被调用次数与 import_author：非管理员时不该有任何同步动作。"""
@@ -105,6 +111,56 @@ def test_sync_command_reports_success(monkeypatch) -> None:
 	assert "数据同步到私有仓库成功！" not in text
 	assert "<pre>" not in text
 	assert kwargs["parse_mode"] == "HTML"
+
+
+def test_sync_command_defaults_to_data(monkeypatch) -> None:
+	"""省略参数时只提交运营数据：不发 Linpx 请求、提示文案也不提 Linpx。"""
+	service = patch_service(monkeypatch, SyncResult(True, "ok"))
+	update = FakeUpdate()
+
+	run(sync_command(update, FakeContext()))
+
+	notice = update.effective_message.replies[0][0]
+	assert service.import_author is False
+	assert "Linpx" not in notice
+	assert "运营数据" in notice
+
+
+@pytest.mark.parametrize(
+	("arg", "expected"),
+	[("LInPx", True), ("DATA", False)],
+)
+def test_sync_command_mode_is_case_insensitive(
+		monkeypatch, arg: str, expected: bool) -> None:
+	"""两种模式的参数都大小写不敏感。"""
+	service = patch_service(monkeypatch, SyncResult(True, "ok"))
+	update = FakeUpdate()
+
+	run(sync_command(update, FakeContext(arg)))
+
+	assert service.import_author == expected
+	assert ("Linpx" in update.effective_message.replies[0][0]) == expected
+
+
+def test_sync_command_unknown_mode_replies_usage(monkeypatch) -> None:
+	"""未知参数：只回用法，不发「⏳」，也不碰同步服务。"""
+	service = patch_service(monkeypatch, SyncResult(True, "ok"))
+	update = FakeUpdate()
+
+	run(sync_command(update, FakeContext("pixiv")))
+
+	assert len(update.effective_message.replies) == 1
+	assert "用法" in update.effective_message.replies[0][0]
+	assert update.effective_message.notice.edits == []
+	assert service.calls == 0
+
+
+def test_parse_sync_mode_defaults_case_and_unknown() -> None:
+	assert parse_sync_mode(None) == "data"
+	assert parse_sync_mode([]) == "data"
+	assert parse_sync_mode([" LINPX "]) == "linpx"
+	assert parse_sync_mode(["Data"]) == "data"
+	assert parse_sync_mode(["pixiv"]) is None
 
 
 def test_sync_command_reports_skipped(monkeypatch) -> None:
@@ -196,7 +252,7 @@ def test_sync_command_denies_when_status_unknown(monkeypatch) -> None:
 
 
 def test_sync_command_merges_linpx_authors(monkeypatch) -> None:
-	"""手动 /sync 会要求先合并推荐作者，并把新增数写进回复。"""
+	"""`/sync linpx` 会要求先合并推荐作者，并把新增数写进回复。"""
 	linpx = ImportAuthorResult(
 		True, total=10, skipped=7,
 		new_authors=(("1", "甲"), ("2", "乙"), ("3", "丙")))
@@ -204,7 +260,7 @@ def test_sync_command_merges_linpx_authors(monkeypatch) -> None:
 		monkeypatch, SyncResult(True, "数据同步到私有仓库成功！", linpx=linpx))
 	update = FakeUpdate()
 
-	run(sync_command(update, FakeContext()))
+	run(sync_command(update, FakeContext("linpx")))
 
 	text, _ = update.effective_message.notice.edits[-1]
 	assert service.import_author is True
@@ -219,7 +275,7 @@ def test_sync_command_reports_linpx_failure(monkeypatch) -> None:
 		monkeypatch, SyncResult(True, "数据同步到私有仓库成功！", linpx=linpx))
 	update = FakeUpdate()
 
-	run(sync_command(update, FakeContext()))
+	run(sync_command(update, FakeContext("linpx")))
 
 	text, _ = update.effective_message.notice.edits[-1]
 	assert "Linpx 推荐作者抓取失败" in text
