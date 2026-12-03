@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -17,6 +17,7 @@ import services.pack_service as pack_module
 from policy.admin import AdminDecision
 from script.webdav_export import ExportResult
 from utils.json import JsonDict
+from utils.time import utc_now
 
 # handlers/__init__ 导出的 pack 是函数，会遮住同名子模块，这里显式取模块
 pack_handler = importlib.import_module("handlers.pack")
@@ -45,13 +46,16 @@ class FakeCache:
 			ttl_days=ttl_days,
 		)
 
+	def delete(self, key) -> bool:
+		return self.items.pop(key, None) is not None
+
 
 class FakeExport:
 	def __init__(self, result: ExportResult) -> None:
 		self._result = result
 		self.calls: list[tuple] = []
 
-	async def __call__(self, year, half, month=None):
+	async def __call__(self, year, half, month=None, quiet=False):
 		self.calls.append((year, half, month))
 		return self._result
 
@@ -191,12 +195,58 @@ def test_cleanup_removes_folder_and_zip(tmp_path: Path) -> None:
 	assert not folder.exists()
 
 
+def test_cleanup_keeps_folder_when_failed(tmp_path: Path) -> None:
+	"""有失败文件时只删 zip，目录与 .part 留给下次续传。"""
+	folder = tmp_path / "202611"
+	folder.mkdir()
+	partial = folder / "a.txt.part"
+	partial.write_bytes(b"half")
+	archive = tmp_path / "202611.zip"
+	archive.write_bytes(b"x")
+	service = pack_module.PackService(
+		export_func=FakeExport(ExportResult(archive, folder)),
+		cache=FakeCache(),
+	)
+	result = pack_module.PackResult(
+		pack_module.PackPeriod(2026, month=11),
+		path=archive, folder=folder, failed=("a.txt: boom",))
+
+	run(service.cleanup(result))
+
+	assert not archive.exists()
+	assert folder.exists()
+	assert partial.read_bytes() == b"half"
+
+
+def test_pack_wraps_config_error() -> None:
+	async def broken(year, half, month=None, quiet=False):
+		raise RuntimeError("未配置 WEBDAV_BASEURL")
+
+	service = pack_module.PackService(
+		export_func=broken, cache=FakeCache())
+
+	with pytest.raises(
+		pack_module.PackConfigError, match="WEBDAV_BASEURL"):
+		run(service.pack(pack_module.PackPeriod(2026)))
+
+
+def test_pack_wraps_other_errors() -> None:
+	async def broken(year, half, month=None, quiet=False):
+		raise OSError("disk full")
+
+	service = pack_module.PackService(
+		export_func=broken, cache=FakeCache())
+
+	with pytest.raises(pack_module.PackError, match="disk full"):
+		run(service.pack(pack_module.PackPeriod(2026)))
+
+
 def test_pack_rejects_concurrent_run() -> None:
 	async def scenario() -> None:
 		started = asyncio.Event()
 		release = asyncio.Event()
 
-		async def slow_export(year, half, month=None):
+		async def slow_export(year, half, month=None, quiet=False):
 			started.set()
 			await release.wait()
 			return ExportResult(Path("x"), Path("x"))
@@ -284,11 +334,14 @@ class FakeSent:
 
 
 class FakeUpload:
-	def __init__(self) -> None:
+	def __init__(self, error: Exception | None = None) -> None:
+		self.error = error
 		self.calls: list[dict] = []
 
 	async def __call__(self, update, context, **kwargs):
 		self.calls.append(kwargs)
+		if self.error is not None:
+			raise self.error
 		return FakeSent()
 
 
@@ -297,12 +350,16 @@ class FakeService:
 		self._result = result
 		self.remembered: list[tuple] = []
 		self.cleaned: list = []
+		self.forgotten: list = []
 
 	async def pack(self, period, *, force: bool = False):
 		return self._result
 
 	def remember(self, period, file_id, *, filename: str = "") -> None:
 		self.remembered.append((period, file_id, filename))
+
+	def forget(self, period) -> None:
+		self.forgotten.append(period)
 
 	async def cleanup(self, result) -> None:
 		self.cleaned.append(result)
@@ -334,7 +391,7 @@ def test_pack_command_without_args_sends_buttons(monkeypatch) -> None:
 
 	_, kwargs = update.effective_message.replies[0]
 	buttons = kwargs["reply_markup"].inline_keyboard[0]
-	year = datetime.now().year
+	year = utc_now().year
 	assert [b.callback_data for b in buttons] == [
 		f"pk;{year}", f"pk;{year}H1", f"pk;{year}H2"]
 
@@ -356,7 +413,7 @@ def test_pack_command_uploads_and_remembers(monkeypatch, tmp_path) -> None:
 	archive.write_bytes(b"x")
 	period = pack_module.PackPeriod(2026, half=1)
 	service = FakeService(pack_module.PackResult(
-		period, path=archive, filename="2026H1.zip", downloaded=2))
+		period, path=archive, filename="2026H1.zip"))
 	upload = FakeUpload()
 	monkeypatch.setattr(pack_handler, "get_pack_service", lambda: service)
 	monkeypatch.setattr(pack_handler, "upload_file", upload)
@@ -394,6 +451,54 @@ def test_pack_command_uses_cached_file_id(monkeypatch) -> None:
 
 	assert upload.calls[0]["file_id"] == "F9"
 	assert service.remembered == []
+	assert service.forgotten == []
+
+
+def test_pack_command_skips_cache_when_failed(monkeypatch, tmp_path) -> None:
+	"""有失败文件时上传部分包，但不写缓存，下次重新打包补齐。"""
+	patch_admin(monkeypatch)
+	archive = tmp_path / "202611.zip"
+	archive.write_bytes(b"x")
+	period = pack_module.PackPeriod(2026, month=11)
+	service = FakeService(pack_module.PackResult(
+		period, path=archive, filename="202611.zip", failed=("x",)))
+	upload = FakeUpload()
+	monkeypatch.setattr(pack_handler, "get_pack_service", lambda: service)
+	monkeypatch.setattr(pack_handler, "upload_file", upload)
+	update = FakeUpdate()
+	context = FakeContext("2611")
+
+	async def scenario() -> None:
+		await pack_handler.pack(update, context)
+		await asyncio.gather(*context.application.tasks)
+
+	asyncio.run(scenario())
+
+	assert service.remembered == []
+	assert service.cleaned == [service._result]
+	assert "下次会重新打包补齐" in update.effective_message.notice.edits[-1][0]
+
+
+def test_pack_command_clears_cache_when_cached_send_fails(monkeypatch) -> None:
+	"""缓存 file_id 失效时清缓存，下次重新打包。"""
+	patch_admin(monkeypatch)
+	period = pack_module.PackPeriod(2026, month=11)
+	service = FakeService(pack_module.PackResult(
+		period, file_id="F9", filename="202611.zip", from_cache=True))
+	upload = FakeUpload(error=RuntimeError("file_id invalid"))
+	monkeypatch.setattr(pack_handler, "get_pack_service", lambda: service)
+	monkeypatch.setattr(pack_handler, "upload_file", upload)
+	update = FakeUpdate()
+	context = FakeContext("2611")
+
+	async def scenario() -> None:
+		await pack_handler.pack(update, context)
+		await asyncio.gather(*context.application.tasks)
+
+	asyncio.run(scenario())
+
+	assert service.forgotten == [period]
+	assert "已清除缓存" in update.effective_message.notice.edits[-1][0]
 
 
 def test_pack_command_empty_resends_buttons(monkeypatch) -> None:
