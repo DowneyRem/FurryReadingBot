@@ -5,6 +5,7 @@
 	python script/webdav_export.py --year 2026 --half 1   # 上半年 1~6 月
 	python script/webdav_export.py --year 2026 --half 2   # 下半年 7~12 月
 	python script/webdav_export.py --year 2026            # 全年 1~12 月
+	python script/webdav_export.py --year 2026 --month 1  # 只 1 月
 
 默认输出到 ``files/export/<年份><半年/全年>.zip``，目录为同名文件夹。
 
@@ -46,9 +47,20 @@ def month_range(half: int | None) -> list[int]:
 	return list(range(1, 13))
 
 
-def collection_name(year: int, half: int | None) -> str:
-	"""合集名：2026、2026H1、2026H2。"""
+def collection_name(
+	year: int, half: int | None, month: int | None = None,
+) -> str:
+	"""合集名：2026、2026H1、2026H2、202601。"""
+	if month is not None:
+		return f"{year:04d}{month:02d}"
 	return f"{year}H{half}" if half else str(year)
+
+
+def months_for(half: int | None, month: int | None = None) -> list[int]:
+	"""导出月份：指定月份只导出该月，否则按半年 / 全年展开。"""
+	if month is not None:
+		return [month]
+	return month_range(half)
 
 
 def build_config() -> WebDAVConfig | None:
@@ -98,6 +110,7 @@ async def export(
 	half: int | None,
 	out_dir: str | Path = DEFAULT_OUT,
 	*,
+	month: int | None = None,
 	no_zip: bool = False,
 	force: bool = False,
 	concurrency: int = DEFAULT_CONCURRENCY,
@@ -116,7 +129,7 @@ async def export(
 	if cfg is None:
 		raise RuntimeError("未配置 WEBDAV_BASEURL，先在 .env 里配置网盘")
 
-	name = collection_name(year, half)
+	name = collection_name(year, half, month)
 	folder = Path(out_dir) / name
 	if force:
 		if folder.is_dir():
@@ -151,21 +164,22 @@ async def export(
 
 	tasks: list[asyncio.Task] = []
 	try:
-		for month in month_range(half):
+		for current_month in months_for(half, month):
 			month_path = cfg.remote(
-				f"{year:04d}", f"{month:02d}", category=WEBDAV_OFFICIAL_DIR)
+				f"{year:04d}", f"{current_month:02d}",
+				category=WEBDAV_OFFICIAL_DIR)
 			entries = await client.list(month_path)
 			for entry in entries:
 				if entry.is_dir:
 					continue
 				filename = safe_filename(
 					PurePosixPath(entry.path).name, max_len=120)
-				target = folder / f"{month:02d}" / filename
+				target = folder / f"{current_month:02d}" / filename
 				if not force and _completed(target, entry.size):
 					skipped += 1
 					continue
 				tasks.append(asyncio.create_task(
-					fetch(entry, target, month)))
+					fetch(entry, target, current_month)))
 		if tasks:
 			await asyncio.gather(*tasks)
 	finally:
@@ -176,6 +190,11 @@ async def export(
 		await client.close()
 
 	if no_zip:
+		return ExportResult(
+			folder, folder, downloaded, tuple(failed), skipped)
+
+	if downloaded + skipped == 0:
+		# 没有任何可打包的文件：不生成空 zip，交给调用方提示
 		return ExportResult(
 			folder, folder, downloaded, tuple(failed), skipped)
 
@@ -203,7 +222,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 	parser.add_argument(
 		"--concurrency", type=int, default=DEFAULT_CONCURRENCY,
 		help=f"并发下载数（默认 {DEFAULT_CONCURRENCY}）")
-	return parser.parse_args(argv)
+	parser.add_argument(
+		"--month", type=int, choices=range(1, 13), default=None,
+		help="只导出该月（1~12）；与 --half 互斥")
+	args = parser.parse_args(argv)
+	if args.half is not None and args.month is not None:
+		parser.error("--half 与 --month 不能同时使用")
+	return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -211,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
 	try:
 		result = asyncio.run(export(
 			args.year, args.half, args.out,
+			month=args.month,
 			no_zip=args.no_zip, force=args.force,
 			concurrency=args.concurrency,
 		))
