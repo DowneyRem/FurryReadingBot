@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import zipfile
 from pathlib import Path
 
@@ -213,3 +214,18 @@ def test_export_downloads_concurrently(tmp_path: Path) -> None:
 
 	assert result.downloaded == 6
 	assert 1 < clients[0].max_active <= 3
+
+
+def test_export_logs_download_failure(tmp_path: Path, caplog) -> None:
+	"""Bot 调用时 quiet=True 不打印，但失败详情仍要进日志。"""
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	_, factory = make_factory({remote})
+
+	with caplog.at_level(logging.WARNING, logger="script.webdav_export"):
+		result = run(export(
+			2026, 1, tmp_path, config=CONFIG, client_factory=factory))
+
+	assert len(result.failed) == 1
+	assert result.downloaded == 5
+	assert remote in caplog.text
+	assert "模拟下载失败" in caplog.text
