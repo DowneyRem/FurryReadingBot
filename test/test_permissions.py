@@ -105,6 +105,55 @@ def test_transit_rights_returns_none_without_channel(monkeypatch) -> None:
 	assert run(permissions.transit_rights(FakeBot())) is None
 
 
+def test_configured_chats_dedupes_and_keeps_order(monkeypatch) -> None:
+	"""`/check` 遍历的聊天：正式 → 中转 → 测试 → 群组，重复只算一次。"""
+	for name, value in (
+			("FURRY_READING", "-1001"),
+			("FURRY_NOVELS", "-1002"),
+			("TRANSIT_CHANNEL", "-1003"),
+			("TEST_CHANNEL", "-1003"),  # 中转回退到测试频道，值相同
+			("FURRY_READING_NEW_GROUP", "-1004"),
+			("TEST_GROUP", "")):
+		monkeypatch.setattr(permissions, name, value)
+
+	assert permissions.configured_chats() == ["-1001", "-1002", "-1003", "-1004"]
+
+
+def test_chats_report_text_lists_only_missing() -> None:
+	"""齐全的聊天只写一行结论，缺权限的只列缺的项。"""
+	entries = [
+		("@a", [(True, "发送消息"), (True, "添加管理员")]),
+		("@b", [(True, "发送消息"), (False, "删除消息")]),
+	]
+
+	assert permissions.chats_report_text(entries) == (
+		"@a\n✅ 权限齐全\n"
+		"@b\n❌ 缺少删除消息权限")
+
+
+def test_chats_report_text_marks_unreachable_chat() -> None:
+	text = permissions.chats_report_text([("@c", None)])
+
+	assert text == "@c\n⚠️ 查不到该聊天（Bot 未加入，或 ID 填错）"
+
+
+def test_all_chats_rights_keeps_going_after_failure(monkeypatch) -> None:
+	"""/check 逐个查：某个聊天查不到，其它聊天照样出结果。"""
+	monkeypatch.setattr(permissions, "configured_chats", lambda: ["@ok", "@bad"])
+
+	class PartialBot(FakeBot):
+		async def get_chat(self, chat_id):
+			if chat_id == "@bad":
+				raise RuntimeError("chat not found")
+			return await super().get_chat(chat_id)
+
+	entries = run(permissions.all_chats_rights(PartialBot()))
+
+	assert [label for label, _ in entries] == ["@ok", "@bad"]
+	assert entries[0][1] is not None
+	assert entries[1][1] is None
+
+
 def test_all_rights_present_sends_nothing(monkeypatch) -> None:
 	bot = FakeBot()
 

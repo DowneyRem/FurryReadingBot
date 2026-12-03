@@ -13,7 +13,9 @@ from handlers.telegram.membership import (
 )
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 from handlers.telegram.permissions import (
+	all_chats_rights,
 	check_transit_rights,
+	chats_report_text,
 	report_text,
 	transit_rights,
 )
@@ -31,9 +33,11 @@ from handlers.telegram.upload import SentDocument, upload_file
 
 __all__ = [
 	"admin_rights",
+	"all_chats_rights",
 	"blacklist_caption",
 	"chat_target",
 	"check_transit_rights",
+	"chats_report_text",
 	"clear_membership_cache",
 	"delete_message",
 	"error_handler",

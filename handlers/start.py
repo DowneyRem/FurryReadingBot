@@ -4,7 +4,11 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import FURRY_READING
-from handlers.telegram import report_text, transit_admin_policy, transit_rights
+from handlers.telegram import (
+	all_chats_rights,
+	chats_report_text,
+	transit_admin_policy,
+)
 
 
 USER_COMMANDS = (
@@ -62,21 +66,22 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def check_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/check：把 Bot 在中转频道的权限清单发出来（不校验管理员）。
+	"""/check：逐个聊天报 Bot 的权限（不校验管理员）。
 
-	和启动自检的区别：权限齐不齐都发，方便随时确认；
-	没配频道 / 查不到时回一句提示，不写频道。
+	和启动自检的区别：`.env` 里配置的所有频道 / 群组都看，权限齐不齐都回；
+	齐全只回一行「✅ 权限齐全」，缺权限只列缺的那几项。
+	没配任何聊天时回一句提示，不去查 Telegram。
 	"""
 	message = update.effective_message
 	if message is None:
 		return
 
-	report = await transit_rights(context.bot)
-	if report is None:
+	entries = await all_chats_rights(context.bot)
+	if not entries:
 		await message.reply_text(
-			"⚠️ 查不到中转频道权限：未配置频道，或 Bot 不在频道里")
+			"⚠️ 没有可检测的聊天：.env 里没有配置任何频道 / 群组")
 		return
-	await message.reply_text(report_text(report))
+	await message.reply_text(chats_report_text(entries))
 
 
 async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

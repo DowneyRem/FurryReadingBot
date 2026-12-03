@@ -1,11 +1,14 @@
-"""Bot 在中转频道的自身权限自检。
+"""Bot 自身权限自检：启动时只看中转频道，`/check` 看所有配置过的聊天。
 
 新成员自动授权要求 Bot 自己拥有要授予的权限（Telegram 不允许把管理员自己没有
-的权限授出去），所以启动时先看自己是不是管理员、缺了哪几项；缺了就发一条
+的权限授出去），所以启动时先看自己是管理员、缺了哪几项；缺了就发一条
 `✅ / ❌` 清单到中转频道，方便直接在客户端补权限。
 
-目前只查 4 项（频道）：发送消息 / 编辑消息 / 删除消息 / 添加管理员。
+权限项（频道 4 项）：发送消息 / 编辑消息 / 删除消息 / 添加管理员；
 群组没有「发送消息」「编辑消息」两个开关，只查剩下的两项。
+
+`/check` 用 `configured_chats()` 逐个查 `.env` 里配置的频道 / 群组：
+齐全的只回一行「✅ 权限齐全」，缺权限的只列缺的那几项。
 """
 
 from __future__ import annotations
@@ -13,7 +16,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from config import TRANSIT_CHANNEL
+from config import (
+	FURRY_NOVELS,
+	FURRY_READING,
+	FURRY_READING_NEW_GROUP,
+	TEST_CHANNEL,
+	TEST_GROUP,
+	TRANSIT_CHANNEL,
+)
 from handlers.telegram.admin import chat_type_name
 from handlers.telegram.transit import send_transit_text
 from policy.admin import is_admin_status
@@ -64,6 +74,66 @@ def report_text(report: list[tuple[bool, str]]) -> str:
 		else "✅ Bot 在中转频道权限齐全")
 	lines = [title, ""]
 	lines.extend(f"{'✅' if ok else '❌'} {label}" for ok, label in report)
+	return "\n".join(lines)
+
+
+def chat_label(chat: Any, fallback: str | int) -> str:
+	"""聊天名：`@username` 优先，其次标题，最后原始 ID。"""
+	username = str(getattr(chat, "username", "") or "")
+	if username:
+		return f"@{username}"
+	title = str(getattr(chat, "title", "") or "")
+	return title or str(fallback)
+
+
+def configured_chats() -> list[str]:
+	"""`/check` 要查的聊天：`.env` 里配置过的频道 / 群组，去重且顺序固定。
+
+	检查顺序：正式频道 → 中转 → 测试 → 群组；`TRANSIT_CHANNEL` 回退到
+	`TEST_CHANNEL` 时两者相同，靠这里的去重避免重复查。
+	"""
+	chats: list[str] = []
+	for raw in (
+			FURRY_READING, FURRY_NOVELS, TRANSIT_CHANNEL,
+			TEST_CHANNEL, FURRY_READING_NEW_GROUP, TEST_GROUP):
+		key = str(raw or "").strip()
+		if key and key not in chats:
+			chats.append(key)
+	return chats
+
+
+async def all_chats_rights(
+		bot: Any) -> list[tuple[str, list[tuple[bool, str]] | None]]:
+	"""逐个聊天查 Bot 自己的权限；查不到的聊天对应 `None`（不中断其它聊天）。"""
+	results: list[tuple[str, list[tuple[bool, str]] | None]] = []
+	for chat_id in configured_chats():
+		try:
+			chat = await bot.get_chat(chat_id)
+			member = await bot.get_chat_member(chat_id, bot.id)
+		except Exception:
+			logger.warning("权限查询失败 chat=%s", chat_id, exc_info=True)
+			results.append((str(chat_id), None))
+			continue
+		results.append((
+			chat_label(chat, chat_id),
+			rights_report(member, getattr(chat, "type", None)),
+		))
+	return results
+
+
+def chats_report_text(
+		entries: list[tuple[str, list[tuple[bool, str]] | None]]) -> str:
+	"""`@频道` + 一行结论；齐全不列项，缺权限只列缺的那几项。"""
+	lines: list[str] = []
+	for label, report in entries:
+		lines.append(label)
+		if report is None:
+			lines.append("⚠️ 查不到该聊天（Bot 未加入，或 ID 填错）")
+			continue
+		missing = [item for ok, item in report if not ok]
+		lines.append(
+			f"❌ 缺少{'、'.join(missing)}权限" if missing
+			else "✅ 权限齐全")
 	return "\n".join(lines)
 
 
