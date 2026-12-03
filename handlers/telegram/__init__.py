@@ -11,6 +11,7 @@ from handlers.telegram.membership import (
 	get_transit_member_status,
 	transit_admin_policy,
 )
+from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 from handlers.telegram.reply import reply
 from handlers.telegram.takedown import chat_target, delete_message, takedown_author
 from handlers.telegram.transit import (
@@ -23,6 +24,7 @@ from handlers.telegram.transit import (
 from handlers.telegram.upload import SentDocument, upload_file
 
 __all__ = [
+	"admin_rights",
 	"blacklist_caption",
 	"chat_target",
 	"clear_membership_cache",
@@ -30,6 +32,7 @@ __all__ = [
 	"error_handler",
 	"get_transit_member_status",
 	"log_to_test_channel",
+	"promote_to_transit_admin",
 	"reply",
 	"report_unhandled_error",
 	"send_blacklist_card",
