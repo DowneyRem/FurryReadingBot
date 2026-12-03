@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import shutil
 import sys
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ from infra.webdav import WebDAVClient, WebDAVConfig
 
 DEFAULT_OUT = ROOT / "files" / "export"
 DEFAULT_CONCURRENCY = 4
+
+logger = logging.getLogger(__name__)
 
 
 def month_range(half: int | None) -> list[int]:
@@ -158,6 +161,8 @@ async def export(
 				await client.download(entry.path, target)
 			except Exception as error:
 				failed.append(f"{entry.path}: {error}")
+				# 无论 quiet 都写日志：Bot 调用时不打印，但仍要留失败详情
+				logger.warning("导出文件失败 %s：%s", entry.path, error)
 				if not quiet:
 					async with lock:
 						print(f"[{month:02d}] 失败 {target.name}：{error}")
