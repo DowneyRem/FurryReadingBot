@@ -24,6 +24,14 @@ from infra.webdav import (
 )
 
 
+def _range_start(header: str) -> int | None:
+	"""测试端解析 ``bytes=N-``；只处理单区间。"""
+	if not header.startswith("bytes="):
+		return None
+	value = header[len("bytes="):].split("-", 1)[0]
+	return int(value) if value.isdigit() else None
+
+
 def test_join_path_collapses_slashes_and_blocks_parent() -> None:
 	assert join_path("兽人小说", "", "小说", "/2026/11/", "a.txt") == (
 		"兽人小说/小说/2026/11/a.txt")
@@ -66,6 +74,9 @@ class FakeDAV:
 		# 路径 → 最后修改时间（PROPFIND 的 getlastmodified）
 		self.mtimes: dict[str, datetime] = {}
 		self.redirect_uploads = False
+		# 记录 GET 的 Range 头；fail_gets 用来模拟 5xx
+		self.get_ranges: list[str] = []
+		self.fail_gets = False
 
 	async def handler(self, request: web.Request) -> web.StreamResponse:
 		# 客户端会给目录请求补尾斜杠，这里统一去掉
@@ -103,9 +114,25 @@ class FakeDAV:
 			self.mtimes.pop(path, None)
 			return web.Response(status=204)
 		if request.method == "GET":
+			if self.fail_gets:
+				return web.Response(status=500)
 			if path not in self.files:
 				return web.Response(status=404)
-			return web.Response(body=self.files[path])
+			body = self.files[path]
+			range_header = request.headers.get("Range", "")
+			self.get_ranges.append(range_header)
+			start = _range_start(range_header)
+			if start is None:
+				return web.Response(body=body)
+			if start >= len(body):
+				return web.Response(
+					status=416,
+					headers={"Content-Range": f"bytes */{len(body)}"})
+			return web.Response(
+				body=body[start:], status=206,
+				headers={
+					"Content-Range":
+						f"bytes {start}-{len(body) - 1}/{len(body)}"})
 		return web.Response(status=405)
 
 	@staticmethod
@@ -135,6 +162,11 @@ class FakeDAV:
 					"<d:getlastmodified>"
 					f"{format_datetime(modified, usegmt=True)}"
 					"</d:getlastmodified>")
+			if item in self.files:
+				kind += (
+					"<d:getcontentlength>"
+					f"{len(self.files[item])}"
+					"</d:getcontentlength>")
 			parts.append(
 				f"<d:response><d:href>{quote(item)}</d:href><d:propstat><d:prop>"
 				f"{kind}"
@@ -173,6 +205,7 @@ def test_client_roundtrip_against_fake_server(tmp_path: Path) -> None:
 			entries = await client.list("兽人小说/小说/2026/11")
 			assert [entry.path for entry in entries] == [remote]
 			assert entries[0].is_dir is False
+			assert entries[0].size == len("正文".encode())
 
 			target = tmp_path / "out.txt"
 			await client.download(remote, target)
@@ -210,28 +243,140 @@ def test_client_move_delete_and_modified(tmp_path: Path) -> None:
 		try:
 			source = tmp_path / "a.txt"
 			source.write_text("正文", encoding="utf-8")
-			pending = "兽人小说/待确认/2026/11/a.txt"
-			official = "兽人小说/小说/2026/11/a.txt"
-			await client.upload(source, pending)
+			before = "兽人小说/迁移/2026/11/a.txt"
+			after = "兽人小说/小说/2026/11/a.txt"
+			await client.upload(source, before)
 
-			entries = await client.list("兽人小说/待确认/2026/11")
-			assert [entry.path for entry in entries] == [pending]
+			entries = await client.list("兽人小说/迁移/2026/11")
+			assert [entry.path for entry in entries] == [before]
 			assert entries[0].modified is not None
-			assert await client.exists(pending) is True
+			assert await client.exists(before) is True
 			assert await client.exists(
-				"兽人小说/待确认/2026/11/missing.txt") is False
+				"兽人小说/迁移/2026/11/missing.txt") is False
 
-			await client.move(pending, official)
-			assert pending not in fake.files
-			assert fake.files["/dav/" + official] == "正文".encode()
-			assert await client.exists(pending) is False
-			assert await client.exists(official) is True
+			await client.move(before, after)
+			assert before not in fake.files
+			assert fake.files["/dav/" + after] == "正文".encode()
+			assert await client.exists(before) is False
+			assert await client.exists(after) is True
 
-			assert await client.delete(official) is True
-			assert await client.delete(official) is False  # 已经不存在
-			assert await client.exists(official) is False
+			assert await client.delete(after) is True
+			assert await client.delete(after) is False  # 已经不存在
+			assert await client.exists(after) is False
 		finally:
 			await client.close()
 			await runner.cleanup()
 
 	asyncio.run(run())
+
+
+def test_download_resumes_from_partial(tmp_path: Path) -> None:
+	"""残留 .part 时带 Range 续传，只补缺失部分。"""
+	async def run() -> None:
+		fake = FakeDAV()
+		app = web.Application()
+		app.router.add_route("*", "/dav{tail:.*}", fake.handler)
+		runner = web.AppRunner(app)
+		await runner.setup()
+		site = web.TCPSite(runner, "127.0.0.1", 0)
+		await site.start()
+		port = runner.addresses[0][1]
+		config = WebDAVConfig(
+			base_url=f"http://127.0.0.1:{port}/dav/", root="兽人小说")
+		client = WebDAVClient(config, timeout=5)
+		try:
+			payload = b"0123456789"
+			remote = "兽人小说/a.bin"
+			fake.files["/dav/" + remote] = payload
+			target = tmp_path / "a.bin"
+			partial = target.with_name(target.name + ".part")
+			partial.write_bytes(payload[:4])
+
+			await client.download(remote, target)
+
+			assert target.read_bytes() == payload
+			assert not partial.exists()
+			assert fake.get_ranges == ["bytes=4-"]
+		finally:
+			await client.close()
+			await runner.cleanup()
+
+	asyncio.run(run())
+
+
+def test_download_finishes_when_partial_already_complete(
+	tmp_path: Path,
+) -> None:
+	""".part 已完整时服务端回 416，直接改名，不重复下载。"""
+	async def run() -> None:
+		fake = FakeDAV()
+		app = web.Application()
+		app.router.add_route("*", "/dav{tail:.*}", fake.handler)
+		runner = web.AppRunner(app)
+		await runner.setup()
+		site = web.TCPSite(runner, "127.0.0.1", 0)
+		await site.start()
+		port = runner.addresses[0][1]
+		config = WebDAVConfig(
+			base_url=f"http://127.0.0.1:{port}/dav/", root="兽人小说")
+		client = WebDAVClient(config, timeout=5)
+		try:
+			payload = b"0123456789"
+			remote = "兽人小说/a.bin"
+			fake.files["/dav/" + remote] = payload
+			target = tmp_path / "a.bin"
+			partial = target.with_name(target.name + ".part")
+			partial.write_bytes(payload)
+
+			await client.download(remote, target)
+
+			assert target.read_bytes() == payload
+			assert not partial.exists()
+			assert fake.get_ranges == ["bytes=10-"]
+		finally:
+			await client.close()
+			await runner.cleanup()
+
+	asyncio.run(run())
+
+
+def test_download_keeps_partial_when_server_fails(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	"""可重试状态码耗尽后抛错，但本地 .part 进度必须保留。"""
+	import infra.webdav as webdav
+
+	monkeypatch.setattr(webdav, "RETRY_DELAY", 0)
+
+	async def run() -> None:
+		fake = FakeDAV()
+		app = web.Application()
+		app.router.add_route("*", "/dav{tail:.*}", fake.handler)
+		runner = web.AppRunner(app)
+		await runner.setup()
+		site = web.TCPSite(runner, "127.0.0.1", 0)
+		await site.start()
+		port = runner.addresses[0][1]
+		config = WebDAVConfig(
+			base_url=f"http://127.0.0.1:{port}/dav/", root="兽人小说")
+		client = WebDAVClient(config, timeout=5)
+		try:
+			payload = b"0123456789"
+			remote = "兽人小说/a.bin"
+			fake.files["/dav/" + remote] = payload
+			fake.fail_gets = True
+			target = tmp_path / "a.bin"
+			partial = target.with_name(target.name + ".part")
+			partial.write_bytes(payload[:4])
+
+			with pytest.raises(WebDAVStatusError):
+				await client.download(remote, target)
+
+			assert not target.exists()
+			assert partial.read_bytes() == payload[:4]
+		finally:
+			await client.close()
+			await runner.cleanup()
+
+	asyncio.run(run())
+

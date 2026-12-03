@@ -1,12 +1,11 @@
 """WebDAV 异步客户端（单网盘）：PROPFIND / MKCOL / PUT / GET / MOVE / DELETE。
 
-只覆盖本项目用到的两条链路：
+本项目使用两条链路：
 
-  - Bot 下载后暂存、确认分享后转正：``upload()`` + ``move()`` + ``delete()``；
-  - 本地导出年度/半年度合集：``list()`` + ``download()``。
+  - Bot 归档：确认进入正式频道后 ``upload()`` 直传长期区（**无临时区、不 MOVE**）；
+  - 本地导出年度/半年度合集：``list()`` + ``download()``（支持并发与断点续传）。
 
-临时区（未确认分享）里的文件由 ``list()`` 读 ``getlastmodified`` 判断是否过期，
-过期后 ``delete()``；确认分享只做服务端 ``MOVE``，不重新传字节。
+``move()`` / ``delete()`` / ``exists()`` 作为通用能力保留，当前归档链路不依赖它们。
 
 请求细节：
   - 连接失败、429、5xx 自动退避重试；
@@ -49,6 +48,7 @@ PROPFIND_BODY = (
 	'<d:propfind xmlns:d="DAV:"><d:prop>'
 	"<d:resourcetype/>"
 	"<d:getlastmodified/>"
+	"<d:getcontentlength/>"
 	"</d:prop></d:propfind>"
 ).encode("utf-8")
 
@@ -111,7 +111,7 @@ class WebDAVConfig:
 	def remote(self, *parts: str, category: str) -> str:
 		"""业务路径：``root/category/年/月/文件名``，空段自动跳过。
 
-		``category`` 必须由调用方给出（长期区 / 临时区），infra 不硬编码业务目录名。
+		``category`` 必须由调用方给出（如长期区目录），infra 不硬编码业务目录名。
 		"""
 		return join_path(self.root, category, *parts)
 
@@ -122,8 +122,10 @@ class WebDAVEntry:
 
 	path: str
 	is_dir: bool = False
-	# 临时区清理要用：PROPFIND 的 getlastmodified（解析失败 / 缺失为 None）
+	# PROPFIND 的 getlastmodified（解析失败 / 缺失为 None）
 	modified: datetime | None = None
+	# 导出跳过已完整文件要用：getcontentlength（解析失败 / 缺失为 None）
+	size: int | None = None
 
 
 def join_path(*parts: str | None) -> str:
@@ -176,6 +178,50 @@ def _parse_modified(text: str) -> datetime | None:
 		return None
 
 
+def _parse_size(text: str) -> int | None:
+	"""PROPFIND 的 ``getcontentlength`` → 字节数；缺失 / 非法返回 None。"""
+	value = text.strip()
+	if not value.isdigit():
+		return None
+	return int(value)
+
+
+def _range_start(header: str) -> int | None:
+	"""``Content-Range: bytes 100-999/1000`` → 100；``bytes */*`` 或非法 → None。"""
+	value = header.strip()
+	if not value.lower().startswith("bytes"):
+		return None
+	spec = value[len("bytes"):].strip()
+	if not spec or spec.startswith("*"):
+		return None
+	start = spec.partition("-")[0]
+	if not start.isdigit():
+		return None
+	return int(start)
+
+
+def _range_total(header: str) -> int | None:
+	"""``Content-Range: bytes 100-999/1000`` / ``bytes */1000`` → 1000；无总数 → None。"""
+	if "/" not in header:
+		return None
+	total = header.rsplit("/", 1)[1].strip()
+	if not total.isdigit():
+		return None
+	return int(total)
+
+
+def _resume_mode(status: int, content_range: str, existing: int) -> str | None:
+	"""断点续传的写入方式：``ab`` 续写、``wb`` 从头、``None`` 丢弃本地重来。"""
+	if status == 200:
+		# 服务端没按 Range 返回（不支持或忽略），只能从头覆盖
+		return "wb"
+	start = _range_start(content_range)
+	if start is None or start != existing:
+		# 206 但区间起点和本地进度对不上，说明本地 ``.part`` 不可信
+		return None
+	return "ab"
+
+
 def parse_entries(
 	body: bytes, *, href_prefix: str = "", base_path: str = ""
 ) -> list[WebDAVEntry]:
@@ -210,6 +256,7 @@ def parse_entries(
 			path=relative,
 			is_dir=_is_collection(response),
 			modified=_parse_modified(_child_text(response, "getlastmodified")),
+			size=_parse_size(_child_text(response, "getcontentlength")),
 		))
 
 	entries.sort(key=lambda entry: (not entry.is_dir, entry.path.casefold()))
@@ -377,41 +424,64 @@ class WebDAVClient:
 		raise WebDAVConnectionError("PUT", target, status)
 
 	async def download(self, remote: str, local: str | Path) -> Path:
-		"""GET 远端文件到本地；先写 ``.part``，完成后再改名。"""
+		"""GET 远端文件到本地；失败保留 ``.part``，下次调用按文件续传。
+
+		- 本地已有 ``.part`` 时发 ``Range: bytes=<已下载>-``，服务端返回 206 则追加；
+		- 服务端忽略 Range 返回 200 时从头重写；
+		- 416 且本地大小正好等于远端总大小时，直接改名视为完成；
+		- 任何失败都不删除 ``.part``，进度留给下一次调用。
+		"""
 		target = join_path(remote)
 		destination = Path(local)
 		destination.parent.mkdir(parents=True, exist_ok=True)
 		partial = destination.with_name(destination.name + ".part")
 		status: int | None = None
 		for attempt in range(1, RETRY_ATTEMPTS + 1):
+			# 每轮重新读进度：上一轮可能已经写入了一部分
+			existing = partial.stat().st_size if partial.exists() else 0
+			headers = {"Range": f"bytes={existing}-"} if existing else None
 			try:
 				# 下载允许重定向：部分网盘 302 到对象存储签名地址，仍是 GET
 				async with self._session_or_create().get(
 					self._url(target), timeout=self._body_timeout(0),
-					allow_redirects=True,
+					allow_redirects=True, headers=headers,
 				) as response:
 					status = response.status
-					if status != 200:
+					if status == 416:
+						total = _range_total(
+							response.headers.get("Content-Range", ""))
+						if total is not None and existing == total:
+							os.replace(partial, destination)
+							logger.info(
+								"WebDAV 下载完成：%s → %s", target, destination)
+							return destination
+						# 本地进度比远端文件还大，丢弃后从头再来
+						partial.unlink(missing_ok=True)
+					elif status not in (200, 206):
 						body = await response.read()
 						if status not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS:
 							raise WebDAVStatusError("GET", target, status, body)
 					else:
-						async with aiofiles.open(partial, "wb") as handle:
-							async for chunk in response.content.iter_chunked(64 * 1024):
-								await handle.write(chunk)
-						os.replace(partial, destination)
-						logger.info(
-							"WebDAV 下载完成：%s → %s", target, destination)
-						return destination
+						mode = _resume_mode(
+							status, response.headers.get("Content-Range", ""),
+							existing)
+						if mode is None:
+							# 服务端区间与本地进度不符，丢弃本地后重来
+							partial.unlink(missing_ok=True)
+						else:
+							async with aiofiles.open(partial, mode) as handle:
+								async for chunk in response.content.iter_chunked(64 * 1024):
+									await handle.write(chunk)
+							os.replace(partial, destination)
+							logger.info(
+								"WebDAV 下载完成：%s → %s", target, destination)
+							return destination
 			except WebDAVError:
 				raise
 			except (aiohttp.ClientError, asyncio.TimeoutError) as error:
 				status = None
 				logger.warning(
 					"WebDAV GET %s 失败（第 %d 次）：%s", target, attempt, error)
-			finally:
-				if partial.exists():
-					partial.unlink(missing_ok=True)
 			if attempt < RETRY_ATTEMPTS:
 				await asyncio.sleep(RETRY_DELAY * attempt)
 		raise WebDAVConnectionError("GET", target, status)
