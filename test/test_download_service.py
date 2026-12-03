@@ -381,25 +381,44 @@ def test_unsupported_action_raises(tmp_path) -> None:
 		run(service.prepare("xx", NOVEL_LINK))
 
 
-def test_deliver_uploads_then_caches_and_cleans_file(tmp_path) -> None:
+def patch_cleanup(monkeypatch, service) -> list:
+	"""把延迟删除换成只记录调用：用例只验证「有没有调度」，不等真实 TTL。"""
+	scheduled: list = []
+
+	def fake_schedule(path, cache_key, delay_seconds) -> None:
+		scheduled.append((path, cache_key, delay_seconds))
+
+	monkeypatch.setattr(service, "_schedule_discard", fake_schedule)
+	return scheduled
+
+
+def test_deliver_uploads_then_caches_and_schedules_cleanup(
+		monkeypatch, tmp_path) -> None:
+	"""上传成功后写缓存；本地文件留到分享 / TTL，删除只做延迟调度。"""
 	service, cache = make_service(tmp_path)
 	seen: list[DownloadArtifact] = []
+	scheduled = patch_cleanup(monkeypatch, service)
 
 	async def upload(artifact: DownloadArtifact) -> str:
 		seen.append(artifact)
 		return "NEW_FILE_ID"
 
-	outcome = run(service.deliver("dn", NOVEL_LINK, upload=upload))
+	async def scenario():
+		outcome = await service.deliver("dn", NOVEL_LINK, upload=upload)
+		return outcome, cache.get_valid("novel:18012577:txt")
+
+	outcome, cached = run(scenario())
 
 	assert outcome.artifact is not None
 	assert outcome.format_choice_link is None
 	assert len(seen) == 1
 	assert seen[0].path is not None
-	assert not seen[0].path.exists()
+	assert seen[0].path.exists()  # 延迟删除：上传后本地仍供分享兜底
+	assert [path for path, _key, _delay in scheduled] == [seen[0].path]
 	assert seen[0].cache_key == "novel:18012577:txt"
-	cached = cache.get_valid("novel:18012577:txt")
 	assert cached.file_id == "NEW_FILE_ID"
 	assert cached.author_id == "42"
+	assert cached.local_path == str(seen[0].path)
 
 
 def test_deliver_caches_score_from_work_stats(tmp_path) -> None:
@@ -487,9 +506,11 @@ def test_auto_series_txt_gets_score(tmp_path) -> None:
 	assert cached.score == 7.0
 
 
-def test_deliver_cleans_file_when_upload_fails(tmp_path) -> None:
+def test_deliver_schedules_cleanup_when_upload_fails(monkeypatch, tmp_path) -> None:
+	"""上传抛错也要调度清理（异常原样抛给 handler，本地不长期堆积）。"""
 	service, _ = make_service(tmp_path)
 	seen: list[DownloadArtifact] = []
+	scheduled = patch_cleanup(monkeypatch, service)
 
 	async def upload(artifact: DownloadArtifact) -> None:
 		seen.append(artifact)
@@ -500,7 +521,7 @@ def test_deliver_cleans_file_when_upload_fails(tmp_path) -> None:
 
 	assert len(seen) == 1
 	assert seen[0].path is not None
-	assert not seen[0].path.exists()
+	assert [path for path, _key, _delay in scheduled] == [seen[0].path]
 
 
 def test_same_link_prepare_is_serialized(tmp_path) -> None:
@@ -669,38 +690,45 @@ def test_deliver_refused_after_author_blacklisted(tmp_path, cached) -> None:
 	assert not (tmp_path / "out.txt").exists()
 
 
-def test_deliver_writes_local_path_into_cache(tmp_path) -> None:
+def test_deliver_writes_local_path_into_cache(monkeypatch, tmp_path) -> None:
 	"""下载不上传 WebDAV；缓存写入 file_id 与 local_path（延迟删除前仍在）。"""
 	service, cache = make_service(tmp_path)
+	patch_cleanup(monkeypatch, service)
 
 	async def upload(artifact: DownloadArtifact) -> str:
 		assert artifact.path is not None
 		assert artifact.path.exists()
 		return "FILE_ID"
 
-	outcome = run(service.deliver("dn", NOVEL_LINK, upload=upload))
+	async def scenario():
+		outcome = await service.deliver("dn", NOVEL_LINK, upload=upload)
+		return outcome, cache.get_valid("novel:18012577:txt")
 
-	cached = cache.get_valid("novel:18012577:txt")
+	outcome, cached = run(scenario())
+
 	assert cached is not None
 	assert cached.file_id == "FILE_ID"
 	assert cached.local_path  # 延迟删除前路径仍记在缓存里
 	assert outcome.artifact is not None
 
 
-def test_deliver_caches_even_without_file_id(tmp_path) -> None:
+def test_deliver_caches_even_without_file_id(monkeypatch, tmp_path) -> None:
 	"""上传未返回 file_id 时仍用 local_path 写缓存，避免分享立刻失效。"""
 	service, cache = make_service(tmp_path)
+	patch_cleanup(monkeypatch, service)
 
 	async def upload(artifact: DownloadArtifact) -> str:
 		return ""
 
-	outcome = run(service.deliver("dn", NOVEL_LINK, upload=upload))
+	async def scenario():
+		outcome = await service.deliver("dn", NOVEL_LINK, upload=upload)
+		return outcome, cache.get_valid("novel:18012577:txt")
 
-	cached = cache.get_valid("novel:18012577:txt")
+	outcome, cached = run(scenario())
+
 	assert cached is not None
 	assert cached.file_id == ""
 	assert cached.local_path
-	assert Path(cached.local_path).is_file() or True  # 可能已被调度删除任务盯着
 	assert outcome.artifact is not None
 
 
