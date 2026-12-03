@@ -1,0 +1,253 @@
+"""bot.error_handler + utils.error_report：错误上报文案、脱敏与限流。
+
+运行（在项目根目录）:
+	python -m pytest test/test_error_report.py -q
+
+说明：`error_handler` 走真实代码，只替换配置常量与假 Bot / Application，
+这样「上报失败不能反过来弄崩 Bot」「后台上报」这些约束改了就会红。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import bot as bot_module
+from utils.error_report import (
+	MAX_REPORT_CHARS,
+	OMITTED,
+	ErrorReporter,
+	error_report_text,
+	error_signature,
+	redact_secrets,
+	truncate,
+)
+
+
+def run(coro):
+	return asyncio.run(coro)
+
+
+class FakeUser:
+	id = 8592084898
+	first_name = "Alice"
+	last_name = "Wang"
+
+
+class FakeChat:
+	id = -1001234567890
+	type = "private"
+
+
+class FakeUpdate:
+	effective_user = FakeUser()
+	effective_chat = FakeChat()
+
+
+class FakeBot:
+	def __init__(self, *, fail: bool = False) -> None:
+		self.messages: list[dict] = []
+		self.fail = fail
+
+	async def send_message(self, **kwargs) -> None:
+		if self.fail:
+			raise RuntimeError("Telegram 挂了")
+		self.messages.append(kwargs)
+
+
+class FakeApplication:
+	"""与 PTB Application.create_task 一样，把协程挂到当前事件循环。"""
+
+	def __init__(self) -> None:
+		self.tasks: list[asyncio.Task] = []
+
+	def create_task(self, coro) -> asyncio.Task:
+		task = asyncio.get_running_loop().create_task(coro)
+		self.tasks.append(task)
+		return task
+
+
+class FakeContext:
+	def __init__(
+		self, error: Exception, *, fail: bool = False, application=True) -> None:
+		self.error = error
+		self.bot = FakeBot(fail=fail)
+		self.application = FakeApplication() if application else None
+
+
+def raise_and_capture(error: Exception) -> Exception:
+	try:
+		raise error
+	except Exception as exc:
+		return exc
+
+
+def run_handler(update, context) -> None:
+	"""跑 error_handler，并等待它排到后台的上报任务。"""
+	async def scenario() -> None:
+		await bot_module.error_handler(update, context)
+		if context.application is not None and context.application.tasks:
+			await asyncio.gather(*context.application.tasks)
+
+	run(scenario())
+
+
+def patch_reporting(monkeypatch, *, channel="@transit", cooldown=600.0):
+	monkeypatch.setattr(bot_module, "ERROR_REPORT_CHANNEL", channel)
+	monkeypatch.setattr(
+		bot_module, "_error_reporter", ErrorReporter(signature_cooldown=cooldown))
+	monkeypatch.setattr(bot_module, "_ERROR_SECRETS", ("SECRET",))
+
+
+# ----- 文案与脱敏 -----
+
+def test_report_has_header_and_traceback() -> None:
+	error = raise_and_capture(ValueError("boom"))
+
+	text = error_report_text(FakeUpdate(), error, when="2026-12-03 12:00:00")
+
+	assert text.startswith("⚠️ Bot 未处理异常")
+	assert "时间：2026-12-03 12:00:00" in text
+	assert "用户：Alice Wang（#u8592084898）" in text
+	assert "会话：private（#c-1001234567890）" in text
+	assert "异常：ValueError: boom" in text
+	assert "Traceback (most recent call last)" in text
+
+
+def test_report_handles_missing_update() -> None:
+	error = raise_and_capture(RuntimeError("no update"))
+
+	text = error_report_text(None, error)
+
+	assert "更新：无" in text
+	assert "用户：未知" in text
+
+
+def test_report_mentions_suppressed_count() -> None:
+	text = error_report_text(None, None, suppressed=3)
+
+	assert "另有 3 条同类错误" in text
+
+
+def test_long_report_keeps_head_and_traceback_tail() -> None:
+	"""截断要保留尾部的根因，而不是把 traceback 结尾砍掉。"""
+	text = "HEAD" + "x" * (MAX_REPORT_CHARS * 2) + "TAIL"
+
+	result = truncate(text)
+
+	assert len(result) <= MAX_REPORT_CHARS
+	assert result.startswith("HEAD")
+	assert result.endswith("TAIL")
+	assert OMITTED in result
+
+
+def test_signature_ignores_unrelated_errors() -> None:
+	assert error_signature(ValueError("boom")) == error_signature(ValueError("boom"))
+	assert error_signature(ValueError("boom")) != error_signature(ValueError("other"))
+
+
+def test_redact_replaces_each_cookie_account() -> None:
+	text = "token=abc cookie=111_aaa/222_bbb"
+
+	redacted = redact_secrets(text, ("abc", "111_aaa || 222_bbb"))
+
+	assert redacted == "token=*** cookie=***/***"
+
+
+
+# ----- 限流 -----
+
+def test_reporter_dedupes_by_signature_only() -> None:
+	now = [0.0]
+	reporter = ErrorReporter(
+		signature_cooldown=600, window=3600, max_reports=20,
+		clock=lambda: now[0])
+
+	assert reporter.should_send("A") is True
+	now[0] = 1
+	assert reporter.should_send("A") is False
+	assert reporter.should_send("B") is True  # 不同异常不被连带压掉
+	assert reporter.take_suppressed() == 1
+
+	now[0] = 600
+	assert reporter.should_send("A") is True
+
+
+def test_reporter_hourly_cap() -> None:
+	now = [0.0]
+	reporter = ErrorReporter(
+		signature_cooldown=0, window=3600, max_reports=2,
+		clock=lambda: now[0])
+
+	assert reporter.should_send("A") is True
+	assert reporter.should_send("B") is True
+	assert reporter.should_send("C") is False
+
+	now[0] = 3600
+	assert reporter.should_send("C") is True
+
+
+# ----- error_handler 接线 -----
+
+def test_error_handler_sends_redacted_report(monkeypatch) -> None:
+	patch_reporting(monkeypatch)
+	context = FakeContext(ValueError("bad SECRET token"))
+
+	run_handler(None, context)
+
+	assert len(context.bot.messages) == 1
+	message = context.bot.messages[0]
+	assert message["chat_id"] == "@transit"
+	assert "bad *** token" in message["text"]
+	assert "SECRET" not in message["text"]
+	assert message["disable_web_page_preview"] is True
+
+
+def test_error_handler_merges_suppressed_same_signature(monkeypatch) -> None:
+	patch_reporting(monkeypatch)
+	first = FakeContext(ValueError("boom"))
+	second = FakeContext(ValueError("boom"))
+
+	run_handler(None, first)
+	run_handler(None, second)
+
+	assert len(first.bot.messages) == 1
+	assert second.bot.messages == []
+
+	other = FakeContext(RuntimeError("different"))
+	run_handler(None, other)
+
+	assert len(other.bot.messages) == 1
+	assert "另有 1 条同类错误" in other.bot.messages[0]["text"]
+
+
+def test_error_handler_skips_when_channel_missing(monkeypatch) -> None:
+	patch_reporting(monkeypatch, channel="")
+	context = FakeContext(ValueError("boom"))
+
+	run_handler(None, context)
+
+	assert context.bot.messages == []
+
+
+def test_error_handler_send_failure_is_swallowed(monkeypatch) -> None:
+	"""错误上报自己也失败时只能写日志：不能再从 error_handler 里抛出去。"""
+	patch_reporting(monkeypatch)
+	context = FakeContext(ValueError("boom"), fail=True)
+
+	run_handler(None, context)
+
+	assert context.bot.messages == []
+
+
+def test_error_handler_without_application_is_safe(monkeypatch) -> None:
+	patch_reporting(monkeypatch)
+	context = FakeContext(ValueError("boom"), application=False)
+
+	run_handler(None, context)
+
+	assert context.bot.messages == []
+
+
+if __name__ == "__main__":
+	print("请使用 pytest 运行：python -m pytest test/test_error_report.py -q")
+
