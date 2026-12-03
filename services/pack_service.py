@@ -25,8 +25,9 @@ from datetime import date
 from pathlib import Path
 
 from infra.files import remove_file
-from script.webdav_export import export as default_export
+from script.webdav_export import collection_name, export as default_export
 from storage.file_cache import FileCacheStore, get_file_cache
+from utils.time import utc_now
 
 
 logger = logging.getLogger(__name__)
@@ -49,11 +50,15 @@ _running = False
 
 
 class PackError(Exception):
-	"""打包失败的基类。"""
+	"""打包失败的基类；handler 统一按它给用户提示。"""
 
 
 class PackBusyError(PackError):
 	"""已有打包任务在进行。"""
+
+
+class PackConfigError(PackError):
+	"""打包前置条件不满足（例如未配置 WEBDAV_BASEURL）。"""
 
 
 @dataclass(frozen=True)
@@ -66,11 +71,7 @@ class PackPeriod:
 
 	@property
 	def name(self) -> str:
-		if self.month is not None:
-			return f"{self.year:04d}{self.month:02d}"
-		if self.half is not None:
-			return f"{self.year}H{self.half}"
-		return str(self.year)
+		return collection_name(self.year, self.half, self.month)
 
 	@property
 	def title(self) -> str:
@@ -88,7 +89,7 @@ class PackPeriod:
 
 	def is_finished(self, today: date | None = None) -> bool:
 		"""时间段是否已经走完：结束时不再新增文件，可永久缓存。"""
-		current = today or date.today()
+		current = today or utc_now().date()
 		if self.month is not None:
 			return (self.year, self.month) < (current.year, current.month)
 		if self.half is not None:
@@ -166,8 +167,6 @@ class PackResult:
 	empty: bool = False
 	too_large: bool = False
 	from_cache: bool = False
-	downloaded: int = 0
-	skipped: int = 0
 	failed: tuple[str, ...] = ()
 
 
@@ -179,11 +178,11 @@ class PackService:
 		*,
 		export_func=default_export,
 		cache: FileCacheStore | None = None,
-		today=date.today,
+		today=None,
 	) -> None:
 		self._export = export_func
 		self._cache = cache or get_file_cache()
-		self._today = today
+		self._today = today or (lambda: utc_now().date())
 
 	async def pack(
 		self, period: PackPeriod, *, force: bool = False,
@@ -205,8 +204,13 @@ class PackService:
 						from_cache=True,
 					)
 
-			result = await self._export(
-				period.year, period.half, month=period.month)
+			try:
+				result = await self._export(
+					period.year, period.half, month=period.month,
+					quiet=True)
+			except RuntimeError as error:
+				raise PackConfigError(str(error)) from error
+
 			if result.downloaded + result.skipped == 0:
 				return PackResult(
 					period, folder=Path(result.folder), empty=True,
@@ -219,13 +223,16 @@ class PackService:
 				folder=Path(result.folder),
 				filename=f"{period.name}.zip",
 				size=size,
-				downloaded=result.downloaded,
-				skipped=result.skipped,
 				failed=result.failed,
 			)
 			# 超过 Telegram 上限：只提示，不上传
 			return PackResult(
 				period, too_large=size > MAX_UPLOAD_BYTES, **common)
+		except PackError:
+			raise
+		except Exception as error:
+			logger.exception("打包失败 period=%s", period.name)
+			raise PackError(f"打包失败：{error}") from error
 		finally:
 			_running = False
 
@@ -247,10 +254,17 @@ class PackService:
 			return
 		self._cache.set(period.cache_key, file_id, ttl_days=ttl, **common)
 
+	def forget(self, period: PackPeriod) -> None:
+		"""删除缓存；file_id 失效时由 handler 调用。"""
+		self._cache.delete(period.cache_key)
+
 	async def cleanup(self, result: PackResult) -> None:
-		"""删除本地产物；上传成功或空结果后调用，失败 / 超限时保留。"""
-		targets = [
-			p for p in (result.path, result.folder) if p is not None]
+		"""删除本地产物：有失败文件时只删 zip，保留目录（含 .part）。"""
+		targets = []
+		if result.path is not None:
+			targets.append(result.path)
+		if result.folder is not None and not result.failed:
+			targets.append(result.folder)
 		if targets:
 			await remove_file(targets)
 

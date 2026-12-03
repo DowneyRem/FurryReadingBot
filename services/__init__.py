@@ -30,6 +30,7 @@ from services.download_service import (
 from services.import_author_service import ImportAuthorResult, import_authors
 from services.pack_service import (
 	PackBusyError,
+	PackConfigError,
 	PackError,
 	PackPeriod,
 	PackResult,
@@ -102,6 +103,7 @@ __all__ = [
 	"import_authors",
 
 	"PackBusyError",
+	"PackConfigError",
 	"PackError",
 	"PackPeriod",
 	"PackResult",
