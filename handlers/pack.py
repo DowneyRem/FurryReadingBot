@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -23,10 +22,12 @@ from handlers.telegram import transit_admin_policy, upload_file
 from keyboards import pack_period_keyboard
 from services import (
 	PackBusyError,
+	PackError,
 	PackPeriod,
 	get_pack_service,
 	parse_period,
 )
+from utils.time import utc_now
 
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ FAILED = "❌ 打包失败：{error}"
 
 def _keyboard():
 	"""当前年的三个时间段按钮。"""
-	return pack_period_keyboard(datetime.now().year)
+	return pack_period_keyboard(utc_now().year)
 
 
 async def pack(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -108,6 +109,10 @@ async def _run_pack(
 	except PackBusyError:
 		await _edit(notice, BUSY, keyboard=_keyboard())
 		return
+	except PackError as error:
+		logger.warning("打包失败 period=%s：%s", period.name, error)
+		await _edit(notice, FAILED.format(error=error))
+		return
 	except Exception as error:
 		logger.exception("打包失败 period=%s", period.name)
 		await _edit(notice, FAILED.format(error=error))
@@ -116,7 +121,7 @@ async def _run_pack(
 	if result.empty:
 		text = EMPTY.format(title=period.title)
 		if result.failed:
-			text += f"\n⚠️ {len(result.failed)} 个文件下载失败"
+			text += f"\n⚠️ {len(result.failed)} 个文件下载失败，进度已保留"
 		await _cleanup(result)
 		await _edit(notice, text, keyboard=_keyboard())
 		return
@@ -142,19 +147,36 @@ async def _run_pack(
 				filename=result.filename,
 				caption=f"📦 {period.title}合集",
 			)
-		if not result.from_cache:
-			get_pack_service().remember(
-				period, sent.file_id, filename=result.filename)
 	except Exception as error:
 		logger.exception("发送打包结果失败 period=%s", period.name)
-		await _edit(notice, FAILED.format(error=error))
+		if result.from_cache:
+			# file_id 失效：清掉缓存，下次重新打包
+			try:
+				get_pack_service().forget(period)
+			except Exception:
+				logger.warning("清除失效缓存失败", exc_info=True)
+			await _edit(
+				notice,
+				FAILED.format(error=error) + "\n已清除缓存，可重试")
+		else:
+			await _edit(notice, FAILED.format(error=error))
 		return
 
-	# 上传成功后再清理：失败 / 超 50 MB 时保留目录与 zip
+	# 有失败文件时不写缓存，避免永久锁死缺文件的包
+	if not result.from_cache and not result.failed:
+		try:
+			get_pack_service().remember(
+				period, sent.file_id, filename=result.filename)
+		except Exception:
+			logger.warning("写入打包缓存失败", exc_info=True)
+
+	# 有失败文件时 cleanup 只删 zip，保留目录（含 .part）供续传
 	await _cleanup(result)
 	text = SUCCESS.format(title=period.title)
 	if result.failed:
-		text += f"\n⚠️ 有 {len(result.failed)} 个文件下载失败，未进合集"
+		text += (
+			f"\n⚠️ 有 {len(result.failed)} 个文件下载失败，未进合集"
+			"（下次会重新打包补齐）")
 	await _edit(notice, text)
 
 
