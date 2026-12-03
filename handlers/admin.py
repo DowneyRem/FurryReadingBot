@@ -38,13 +38,11 @@ logger = logging.getLogger(__name__)
 ABSENT_STATUSES = frozenset({"left"})
 # 加进来之后的状态：member / restricted（受限成员也算在频道里）
 JOINED_STATUSES = frozenset({"member", "restricted"})
-# Telegram 只在这两种聊天里提供「加管理员」
-PROMOTABLE_CHAT_TYPES = frozenset({"channel", "supergroup"})
 
 
-def _value(name: Any) -> str:
-	"""状态 / 聊天类型可能是字符串，也可能是 PTB 的枚举。"""
-	return str(getattr(name, "value", name) or "").lower()
+def _status_name(member: Any) -> str:
+	"""`chat_member.status` 可能是字符串，也可能是 PTB 的枚举。"""
+	return str(getattr(member, "status", "") or "").lower()
 
 
 def user_name(user: Any) -> str:
@@ -69,9 +67,12 @@ def is_transit_chat(chat: Any) -> bool:
 
 def is_new_member(change: Any) -> bool:
 	"""这次成员变更是不是「新成员加入」。"""
-	before = _value(getattr(change.old_chat_member, "status", ""))
-	after = _value(getattr(change.new_chat_member, "status", ""))
-	return before in ABSENT_STATUSES and after in JOINED_STATUSES
+	before = _status_name(change.old_chat_member)
+	after = _status_name(change.new_chat_member)
+	if before not in ABSENT_STATUSES or after not in JOINED_STATUSES:
+		return False
+	# restricted 的 is_member=False 表示「人被限制但还不在群里」，不该授权
+	return getattr(change.new_chat_member, "is_member", True) is not False
 
 
 def joined_log_text(user: Any) -> str:
@@ -97,15 +98,9 @@ async def on_member_joined(
 		logger.info("跳过机器人成员 user=%s：不给机器人自动授权", user.id)
 		return
 
-	chat_type = _value(change.chat.type)
-	if chat_type not in PROMOTABLE_CHAT_TYPES:
-		logger.warning(
-			"中转频道 %s 是 %s，Telegram 不支持在这里加管理员",
-			change.chat.id, chat_type or "未知")
-		return
-
+	# 普通群组不支持加管理员：适配层会挡掉并记日志，这里照常往下走
 	if not await promote_to_transit_admin(
-			context.bot, change.chat.id, user.id, chat_type=chat_type):
+			context.bot, change.chat.id, user.id, chat_type=change.chat.type):
 		return
 
 	# 不清缓存的话，这位新管理员最长 60 秒内仍会被当成普通成员

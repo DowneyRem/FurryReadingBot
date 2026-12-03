@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 from telegram import Bot
 from telegram.constants import ParseMode
+from telegram.error import RetryAfter
 
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 
@@ -76,13 +77,15 @@ def make_update(
 		chat_type: str = "channel",
 		username: str | None = "transit",
 		user_id: int = 42,
-		is_bot: bool = False) -> SimpleNamespace:
+		is_bot: bool = False,
+		is_member: bool = True) -> SimpleNamespace:
 	"""构造一条 chat_member 更新（只用 handler 会碰到的字段）。"""
 	user = SimpleNamespace(id=user_id, first_name="新", last_name="管理", is_bot=is_bot)
 	change = SimpleNamespace(
 		chat=SimpleNamespace(id=chat_id, type=chat_type, username=username),
 		old_chat_member=SimpleNamespace(status=before, user=user),
-		new_chat_member=SimpleNamespace(status=after, user=user),
+		new_chat_member=SimpleNamespace(
+			status=after, user=user, is_member=is_member),
 	)
 	return SimpleNamespace(chat_member=change)
 
@@ -309,7 +312,7 @@ def test_admin_add_skips_bots(monkeypatch) -> None:
 
 
 def test_basic_group_member_is_not_made_admin(monkeypatch) -> None:
-	"""普通群组不支持加管理员，只记日志。"""
+	"""普通群组不支持加管理员：适配层挡掉，只记日志。"""
 	patch(monkeypatch)
 	bot = FakeBot()
 
@@ -317,6 +320,78 @@ def test_basic_group_member_is_not_made_admin(monkeypatch) -> None:
 		make_update(chat_type="group"), FakeContext(bot)))
 
 	assert bot.calls == []
+
+
+def test_restricted_non_member_is_not_made_admin(monkeypatch) -> None:
+	"""`restricted` + `is_member=False`：人被限制但还不在群里，不该授权。"""
+	patch(monkeypatch)
+	bot = FakeBot()
+
+	run(admin_module.on_member_joined(
+		make_update(after="restricted", is_member=False), FakeContext(bot)))
+
+	assert bot.calls == []
+
+
+def test_restricted_member_becomes_admin(monkeypatch) -> None:
+	"""`restricted` + `is_member=True`：人在群里，照常授权。"""
+	patch(monkeypatch)
+	bot = FakeBot()
+
+	run(admin_module.on_member_joined(
+		make_update(after="restricted", is_member=True), FakeContext(bot)))
+
+	assert len(bot.calls) == 1
+
+
+def test_admin_add_unsupported_chat_type_only_logs() -> None:
+	"""适配层自己挡住普通群组，不往 Telegram 发请求。"""
+	bot = FakeBot()
+
+	ok = run(promote_to_transit_admin(bot, TRANSIT_ID, 42, chat_type="group"))
+
+	assert ok is False
+	assert bot.calls == []
+
+
+def test_admin_add_retries_after_flood_wait() -> None:
+	"""撞限流（RetryAfter）等一轮再试一次，成功即返回。"""
+	class FlakyBot(FakeBot):
+		def __init__(self) -> None:
+			super().__init__()
+			self.attempts = 0
+
+		async def promote_chat_member(self, **kwargs) -> bool:
+			self.attempts += 1
+			if self.attempts == 1:
+				raise RetryAfter(0)
+			return await super().promote_chat_member(**kwargs)
+
+	bot = FlakyBot()
+
+	ok = run(promote_to_transit_admin(bot, TRANSIT_ID, 42, chat_type="channel"))
+
+	assert ok is True
+	assert bot.attempts == 2
+	assert len(bot.calls) == 1
+
+
+def test_admin_add_gives_up_after_repeated_flood() -> None:
+	"""连续限流：重试一次仍失败就放弃，返回 False 不抛异常。"""
+	class BusyBot:
+		def __init__(self) -> None:
+			self.attempts = 0
+
+		async def promote_chat_member(self, **kwargs) -> bool:
+			self.attempts += 1
+			raise RetryAfter(0)
+
+	bot = BusyBot()
+
+	ok = run(promote_to_transit_admin(bot, TRANSIT_ID, 42, chat_type="channel"))
+
+	assert ok is False
+	assert bot.attempts == 2
 
 
 def test_failed_admin_add_only_logs(monkeypatch) -> None:
