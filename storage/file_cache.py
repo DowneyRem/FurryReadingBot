@@ -137,12 +137,22 @@ class FileCacheStore(JsonStore):
 		score: float | None = None,
 		tags: Iterable[str] | None = None,
 		local_path: str = "",
+		persistent: bool = False,
+		ttl_days: float | None = None,
 	) -> None:
 		# 至少要有一边：Telegram file_id，或尚未删掉的本地产物
 		if not file_id and not local_path:
 			return
 		now = utc_now()
-		expires = now + timedelta(days=self.default_ttl_days)
+		# persistent=True：expires_at 留空，is_expired 对空串按「不过期」处理；
+		# ttl_days 显式覆盖默认 TTL（0 也是合法值，不能用 or 兜底）
+		if persistent:
+			expires_at = ""
+		else:
+			days = self.default_ttl_days if ttl_days is None else ttl_days
+			expires_at = (
+				now + timedelta(days=days)
+			).strftime("%Y-%m-%dT%H:%M:%S%z")
 		with self._lock:
 			self._maybe_reload()
 			self._items[str(key)] = JsonDict(
@@ -159,7 +169,7 @@ class FileCacheStore(JsonStore):
 				score=score,
 				local_path=local_path or "",
 				uploaded_at=now.strftime("%Y-%m-%dT%H:%M:%S%z"),
-				expires_at=expires.strftime("%Y-%m-%dT%H:%M:%S%z"),
+				expires_at=expires_at,
 			)
 			self._persist()
 
