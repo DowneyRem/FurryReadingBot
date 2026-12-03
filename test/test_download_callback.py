@@ -1,0 +1,187 @@
+"""handlers.callbacks.download：文件发给用户后，把 caption 留档到测试频道。
+
+运行（在项目根目录）:
+	python -m pytest test/test_download_callback.py -q
+
+说明：`DownloadService.deliver` 换成直接调用上传适配器的替身，handler 本身
+走真实代码，这样「上传成功 → 发日志」的顺序改了就会红。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from telegram.constants import ParseMode
+
+from handlers.callbacks import download as download_handler
+from handlers.callbacks.download import download_log_text
+from handlers.telegram import SentDocument
+from handlers.telegram import log_channel
+from services import DownloadArtifact, DownloadOutcome, DownloadService
+
+
+LINK = "https://linpx.ink/pixiv/novel/1"
+CAPTION = "标题\n作者：作者A (#a456)"
+
+
+def run(coro):
+	return asyncio.run(coro)
+
+
+class FakeUser:
+	id = 8592084898
+	first_name = "Alice"
+	last_name = "Wang"
+
+
+class FakeQuery:
+	"""回调消息：没有 message，成功走完时不会触发结尾的编辑 / 延时删除。"""
+
+	message = None
+
+	def __init__(self) -> None:
+		self.edits: list[str] = []
+
+	async def edit_message_text(self, text, **kwargs) -> None:
+		self.edits.append(text)
+
+
+class FakeUpdate:
+	def __init__(self) -> None:
+		self.callback_query = FakeQuery()
+		self.effective_user = FakeUser()
+
+
+class FakeBot:
+	def __init__(self, *, fail: bool = False) -> None:
+		self.messages: list[dict] = []
+		self.fail = fail
+
+	async def send_message(self, **kwargs) -> None:
+		if self.fail:
+			raise RuntimeError("Telegram 挂了")
+		self.messages.append(kwargs)
+
+
+class FakeContext:
+	def __init__(self, *, fail: bool = False) -> None:
+		self.bot = FakeBot(fail=fail)
+
+
+def patch_handler(monkeypatch, *, kind="novel", caption=CAPTION, fail_log=False):
+	"""把 service 与上传换成替身；日志发送走真实代码（只看 fake bot 收到什么）。"""
+	artifact = DownloadArtifact(
+		kind=kind,
+		item_id="1",
+		file_type="txt",
+		target_link=LINK,
+		caption=caption,
+		cache_key="novel:1:txt",
+		filename="a.txt",
+		score=5.0,
+	)
+	uploads: list[dict] = []
+
+	async def fake_upload(update, context, **kwargs):
+		uploads.append(kwargs)
+		return SentDocument(file_id="FILE_ID", message_id=1)
+
+	async def fake_deliver(self, action, link, *, upload):
+		await upload(artifact)
+		return DownloadOutcome(artifact=artifact)
+
+	monkeypatch.setattr(download_handler, "upload_file", fake_upload)
+	monkeypatch.setattr(
+		DownloadService, "supports_action", classmethod(lambda cls, action: True))
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(log_channel, "TEST_CHANNEL", "@test")
+	return uploads, FakeContext(fail=fail_log)
+
+
+def test_log_text_has_tag_applicant_and_caption() -> None:
+	"""日志版式：标签 + 申请人（名字挂 tg 链接）同一行，下一行起是文件原有 caption。"""
+	text = download_log_text("novel", FakeUser(), CAPTION)
+
+	assert text == (
+		"#下载单篇 "
+		f'<a href="tg://user?id=8592084898">Alice Wang</a>（#u8592084898）\n'
+		"标题\n作者：作者A (#a456)"
+	)
+
+
+def test_unknown_kind_falls_back_to_plain_download_tag() -> None:
+	"""未登记的 kind 不能拼出「None」：退回 #下载，申请人照常带链接。"""
+	text = download_log_text("weird", FakeUser(), CAPTION)
+
+	assert text.startswith(
+		'#下载 <a href="tg://user?id=8592084898">Alice Wang</a>（#u8592084898）\n')
+
+
+@pytest.mark.parametrize(
+	("kind", "tag"),
+	[("novel", "#下载单篇"), ("series", "#下载系列"), ("author", "#下载作者")],
+)
+def test_download_kind_maps_to_tag(monkeypatch, kind, tag) -> None:
+	_patch, context = patch_handler(monkeypatch, kind=kind)
+
+	run(download_handler.download(FakeUpdate(), context, data=f"dn;{LINK}"))
+
+	assert context.bot.messages[0]["text"].startswith(tag + " ")
+
+
+def test_log_escapes_html_in_name_and_caption() -> None:
+	"""HTML 解析下，昵称 / caption 里的 & < > 必须转义，否则整条日志发不出去。"""
+	class RiskyUser:
+		id = 1
+		first_name = "A&B"
+		last_name = "<script>"
+
+	text = download_log_text("novel", RiskyUser(), "章节 <1> & 附录")
+
+	assert "A&amp;B &lt;script&gt;" in text
+	assert "章节 &lt;1&gt; &amp; 附录" in text
+
+
+def test_caption_is_logged_to_test_channel(monkeypatch) -> None:
+	uploads, context = patch_handler(monkeypatch)
+
+	run(download_handler.download(FakeUpdate(), context, data=f"dn;{LINK}"))
+
+	assert len(uploads) == 1
+	logs = context.bot.messages
+	assert len(logs) == 1
+	assert logs[0]["chat_id"] == "@test"
+	assert logs[0]["parse_mode"] == ParseMode.HTML
+	assert logs[0]["disable_web_page_preview"] is True
+
+	text = logs[0]["text"]
+	assert text == (
+		"#下载单篇 "
+		'<a href="tg://user?id=8592084898">Alice Wang</a>（#u8592084898）\n'
+		+ CAPTION
+	)
+
+
+def test_empty_caption_is_not_logged(monkeypatch) -> None:
+	"""没有 caption 就没有可留档的内容，不该给测试频道发空消息。"""
+	uploads, context = patch_handler(monkeypatch, caption="")
+
+	run(download_handler.download(FakeUpdate(), context, data=f"dn;{LINK}"))
+
+	assert len(uploads) == 1
+	assert context.bot.messages == []
+
+
+def test_log_failure_does_not_break_download(monkeypatch) -> None:
+	"""日志是旁路：测试频道发送失败，用户照样拿到文件。"""
+	uploads, context = patch_handler(monkeypatch, fail_log=True)
+
+	run(download_handler.download(FakeUpdate(), context, data=f"dn;{LINK}"))
+
+	assert len(uploads) == 1
+	assert context.bot.messages == []
+
+
+if __name__ == "__main__":
+	print("请使用 pytest 运行：python -m pytest test/test_download_callback.py -q")

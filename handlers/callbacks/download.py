@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import html
 import logging
 
-from telegram import Update
+from telegram import Update, User
+from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from handlers.telegram import reply, upload_file
+from handlers.telegram import log_to_test_channel, reply, upload_file
 from handlers.telegram.reply import delete_later
 from keyboards import down_series_keyboard, share_novel_keyboard
 from services import (
@@ -41,11 +43,34 @@ def forbidden_text(status: str, author_name: str) -> str:
 	return f"作者 {author_name} 不在兽人作者名单中，暂不能下载与分享"
 
 
+# 测试频道日志的标签：按下载动作区分单篇 / 系列 / 作者整包
+_KIND_TAGS = {
+	"novel": "单篇",
+	"series": "系列",
+	"author": "作者",
+}
+
+
+def download_log_text(kind: str, user: User | None, caption: str) -> str:
+	"""下载留档文案：动作标签 + 申请人（名字挂 tg 链接）同一行 + 文件原有 caption。
+	发送时用 HTML 解析：昵称与 caption 都可能带 ``&`` / ``<`` / ``>``，必须转义。
+	"""
+	tag = _KIND_TAGS.get(kind, "")
+	if user is not None:
+		name = f"{user.first_name} {user.last_name if user.last_name else ''}".strip()
+		linked = f'<a href="tg://user?id={user.id}">{html.escape(name or "未知用户")}</a>'
+		header = f"#下载{tag} {linked}（#u{user.id}）"
+	else:
+		header = tag
+	return "\n".join([header, html.escape(caption)])
+
+
 async def download(
 	update: Update, context: ContextTypes.DEFAULT_TYPE,
 	*, data: str,) -> None:
 
 	query = update.callback_query
+	user = update.effective_user
 	action, _, link = data.partition(";")
 
 	service = DownloadService()
@@ -66,6 +91,15 @@ async def download(
 			reply_markup=share_novel_keyboard(artifact.kind, artifact.item_id, artifact.file_type),
 			caption=artifact.caption,
 		)
+		# 留档：文件已经发到用户手里，再把「动作 + 申请人 + caption」发进测试频道
+		# （log_to_test_channel 内部吞异常，日志发不出去不影响下载）
+		caption = (artifact.caption or "").strip()
+		if caption:
+			await log_to_test_channel(
+				context,
+				download_log_text(artifact.kind, user, caption),
+				parse_mode=ParseMode.HTML,
+			)
 		return sent.file_id
 
 	try:
