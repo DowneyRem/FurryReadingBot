@@ -30,8 +30,9 @@ ADMIN_COMMANDS = (
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	text = [
 		f"你好，我是 {FURRY_READING} 的小说分享投稿 Bot",
-		f"向我发送 Pixiv / Linpx 小说、系列或作者链接即可下载",
-		f"查看命令可用 /help"
+		f"向我发送 Pixiv / Linpx 小说链接即可下载",
+		f"下载后点击按钮即可分享至 {FURRY_READING}",
+		f"/help 查看命令"
 	]
 	await update.message.reply_text("\n".join(text))
 
