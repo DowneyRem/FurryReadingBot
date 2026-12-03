@@ -3,6 +3,11 @@
 v20+ 的 `Application.post_shutdown` 是**构造属性**而不是 setter，
 写成 `app.post_shutdown(cb)` 会静默失败（`None` 不可调用），这里守住这个坑。
 
+另外守两件「静默失效」的装配：
+
+	`allowed_updates` 不含 `chat_member` → 新成员加入事件根本收不到
+	`ChatMemberHandler` 没注册    → 收到了也没人处理
+
 运行（在项目根目录）:
 	python -m pytest test/test_bot_wiring.py -q
 """
@@ -11,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 
-from telegram.ext import Application
+from telegram.ext import Application, ChatMemberHandler
 
 import bot
 from config import CONCURRENT_UPDATES
@@ -39,3 +44,24 @@ def test_post_shutdown_is_registered() -> None:
 	assert app.post_shutdown is not None
 	# 没有活跃会话时应安全空跑（close_http 按事件循环取会话）
 	asyncio.run(app.post_shutdown(app))
+
+
+def test_chat_member_updates_are_subscribed() -> None:
+	"""Telegram 默认不推送 `chat_member`，不显式订阅就不会触发新成员授权。"""
+	assert "chat_member" in bot.ALLOWED_UPDATES
+
+
+def test_transit_join_handler_is_registered(monkeypatch) -> None:
+	"""`build_app()` 要挂上中转频道新成员的处理函数（否则事件收到也没人管）。"""
+	monkeypatch.setattr(bot, "BOT_TOKEN", "123456:AAFakeTokenForWiringTest")
+
+	app = bot.build_app()
+	callbacks = [
+		handler.callback
+		for group in app.handlers.values()
+		for handler in group
+		if isinstance(handler, ChatMemberHandler)
+		and handler.chat_member_types == ChatMemberHandler.CHAT_MEMBER
+	]
+
+	assert bot.on_member_joined in callbacks
