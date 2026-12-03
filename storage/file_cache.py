@@ -183,6 +183,15 @@ class FileCacheStore(JsonStore):
 			info["local_path"] = ""
 			self._persist()
 
+	def delete(self, key: str) -> bool:
+		"""删除整条缓存；返回是否真的删了（file_id 失效时重建用）。"""
+		with self._lock:
+			self._maybe_reload()
+			removed = self._items.pop(str(key), None) is not None
+			if removed:
+				self._persist()
+			return removed
+
 	def update_file_id(self, key: str, file_id: str) -> None:
 		"""补写 / 刷新 Telegram file_id（例如首次只有本地路径、分享后才拿到）。"""
 		if not file_id:
