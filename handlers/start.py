@@ -19,7 +19,7 @@ USER_COMMANDS = (
 	"/down 下载并分享",
 	"/black 申请下架（主页链接）",
 	"/furry 申请兽人作者（主页链接）",
-	"/promote 申请 Bot 管理（仅中转频道成员）",
+	"/promote 申请 Bot 管理（可指定用户名/UID）",
 )
 ADMIN_COMMANDS = (
 	"以下功能仅管理可用：",

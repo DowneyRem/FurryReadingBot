@@ -49,7 +49,8 @@ class FakeBot:
 			username: str = "TransitBot",
 			admins: tuple[int, ...] = (1,),
 			admin_error: Exception | None = None,
-			dm_error: Exception | None = None) -> None:
+			dm_error: Exception | None = None,
+			statuses: dict[int, str] | None = None) -> None:
 		self.calls: list[dict] = []
 		self.error = error
 		self.chat_type = chat_type
@@ -58,6 +59,7 @@ class FakeBot:
 		self.username = username
 		self.admins = admins
 		self.admin_error = admin_error
+		self.statuses = statuses or {}
 		self.id = 999  # Bot 自己的 ID：写名册时要排除
 		self.messages: list[dict] = []
 		self.dm_error = dm_error
@@ -83,7 +85,7 @@ class FakeBot:
 	async def get_chat_member(self, chat_id, user_id):
 		self.member_queries.append((chat_id, user_id))
 		return SimpleNamespace(
-			status=self.status,
+			status=self.statuses.get(user_id, self.status),
 			is_member=self.is_member,
 			user=SimpleNamespace(id=user_id),
 		)
@@ -99,8 +101,9 @@ class FakeBot:
 
 
 class FakeContext:
-	def __init__(self, bot) -> None:
+	def __init__(self, bot, args=()) -> None:
 		self.bot = bot
+		self.args = list(args)
 
 
 class FakeMessage:
@@ -116,23 +119,43 @@ class FakeStore:
 
 	def __init__(self) -> None:
 		self.members: dict[str, str] = {}
+		self.usernames: dict[str, str] = {}
 		self.removed: list[str] = []
 
-	def remember(self, user_id, name="") -> None:
-		self.members[str(user_id)] = name
+	def remember(self, user_id, name="", username="") -> None:
+		key = str(user_id)
+		self.members[key] = name or self.members.get(key, "")
+		value = str(username or "").lstrip("@").lower()
+		if value:
+			self.usernames[key] = value
 
-	def remember_many(self, user_ids) -> int:
+	def remember_users(self, users) -> int:
 		added = 0
-		for user_id in user_ids:
-			key = str(user_id)
+		for user in users:
+			key = str(getattr(user, "id", ""))
+			if not key.isdigit():
+				continue
 			if key not in self.members:
-				self.members[key] = ""
 				added += 1
+			name = " ".join(filter(None, (
+				str(getattr(user, "first_name", "") or ""),
+				str(getattr(user, "last_name", "") or ""),
+			))).strip()
+			self.remember(key, name, getattr(user, "username", ""))
 		return added
 
 	def forget(self, user_id) -> bool:
 		self.removed.append(str(user_id))
 		return self.members.pop(str(user_id), None) is not None
+
+	def find_user_id(self, username) -> str | None:
+		key = str(username or "").lstrip("@").lower()
+		if not key:
+			return None
+		for user_id, value in self.usernames.items():
+			if value == key:
+				return user_id
+		return None
 
 	def user_ids(self) -> list[str]:
 		return sorted(self.members)
@@ -733,4 +756,142 @@ def test_promote_without_message_or_user_does_nothing() -> None:
 		run(admin_module.promote_cmd(update, FakeContext(bot)))
 
 	assert bot.calls == []
+
+
+
+def test_promote_target_by_uid(monkeypatch) -> None:
+	"""`/promote 42`：只给指定用户授权，名册里其他人不动。"""
+	seen = patch(monkeypatch)
+	seed(seen, 42, 43)
+	bot = FakeBot(admins=(1,))
+	update = make_promote_update(user_id=99)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["42"])))
+
+	assert bot.admin_queries == []  # 单人授权不需要拉管理员列表
+	assert [call["user_id"] for call in bot.calls] == [42]
+	assert seen["cache"] == ["42"]
+	assert update.effective_message.replies == [
+		admin_module.TARGET_DONE.format(name="42")]
+	assert seen["receipts"] == [(
+		"#中转频道手动授权\n"
+		'发起人：<a href="tg://user?id=99">新 管理</a>\n'
+		"对象：42\n"
+		"✅ 已授予管理权限",
+		ParseMode.HTML,
+	)]
+	assert bot.messages == [{
+		"chat_id": 42,
+		"text": "✅ 你已获得中转频道管理权限（由 新 管理 通过 /promote 授予）",
+	}]
+
+
+def test_promote_target_by_username(monkeypatch) -> None:
+	"""`/promote @Foo`：用户名从名册反查，大小写 / @ 都不敏感。"""
+	seen = patch(monkeypatch)
+	seed(seen, 42)
+	seen["store"].usernames["42"] = "foo"
+	bot = FakeBot(admins=(1,))
+	update = make_promote_update(user_id=99)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["@Foo"])))
+
+	assert [call["user_id"] for call in bot.calls] == [42]
+	assert update.effective_message.replies[-1] == (
+		admin_module.TARGET_DONE.format(name="42"))
+
+
+def test_promote_target_username_not_found(monkeypatch) -> None:
+	seen = patch(monkeypatch)
+	bot = FakeBot(admins=(1,))
+	update = make_promote_update(user_id=99)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["@ghost"])))
+
+	assert bot.calls == []
+	assert update.effective_message.replies == [admin_module.TARGET_NOT_FOUND]
+	assert seen["receipts"] == []
+
+
+def test_promote_target_rejects_already_admin(monkeypatch) -> None:
+	seen = patch(monkeypatch)
+	bot = FakeBot(status="administrator", admins=(1,))
+	update = make_promote_update(user_id=99)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["42"])))
+
+	assert bot.calls == []
+	assert update.effective_message.replies == [
+		admin_module.TARGET_ALREADY.format(name="42")]
+	assert seen["receipts"] == []
+
+
+def test_promote_target_rejects_non_member(monkeypatch) -> None:
+	seen = patch(monkeypatch)
+	bot = FakeBot(statuses={42: "left"})  # 发起人仍是 member，只有目标不在频道
+	update = make_promote_update(user_id=99)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["42"])))
+
+	assert bot.calls == []
+	assert update.effective_message.replies == [admin_module.TARGET_NOT_MEMBER]
+	assert seen["receipts"] == []
+
+
+def test_promote_target_failure_sends_receipt(monkeypatch) -> None:
+	seen = patch(monkeypatch)
+	bot = FakeBot(error=RuntimeError("Bad Request: not enough rights"), admins=(1,))
+	update = make_promote_update(user_id=99)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["42"])))
+
+	assert update.effective_message.replies == [
+		admin_module.TARGET_FAILED.format(name="42")]
+	assert seen["receipts"][0][0].endswith("❌ 授权失败")
+	assert bot.messages == []
+
+
+def test_promote_target_skips_dm_for_self(monkeypatch) -> None:
+	"""指定自己（发起人 == 目标）：不发重复私聊。"""
+	seen = patch(monkeypatch)
+	seed(seen, 42)
+	bot = FakeBot(admins=(1,))
+	update = make_promote_update(user_id=42)
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["42"])))
+
+	assert [call["user_id"] for call in bot.calls] == [42]
+	assert bot.messages == []
+	assert update.effective_message.replies[-1] == (
+		admin_module.TARGET_DONE.format(name="42"))
+
+
+def test_promote_rejects_bad_argument(monkeypatch) -> None:
+	"""`/promote @` 这种空用户名直接回用法。"""
+	seen = patch(monkeypatch)
+	bot = FakeBot()
+	update = make_promote_update()
+
+	run(admin_module.promote_cmd(update, FakeContext(bot, ["@"])))
+
+	assert bot.calls == []
+	assert update.effective_message.replies == [admin_module.PROMOTE_USAGE]
+	assert seen["receipts"] == []
+
+
+def test_promote_is_mutexed(monkeypatch) -> None:
+	"""同一时间只允许一个 /promote：锁被占用时直接回 busy。"""
+	seen = patch(monkeypatch)
+	bot = FakeBot(admins=(1,))
+	update = make_promote_update()
+
+	run(admin_module._promote_lock.acquire())
+	try:
+		run(admin_module.promote_cmd(update, FakeContext(bot)))
+	finally:
+		admin_module._promote_lock.release()
+
+	assert bot.calls == []
+	assert update.effective_message.replies == [admin_module.PROMOTE_BUSY]
+	assert seen["receipts"] == []
 
