@@ -218,17 +218,15 @@ def make_promote_update(
 	)
 
 
-def test_channel_admin_rights_exclude_only_new_admins() -> None:
-	"""频道：除了「添加新管理员」和匿名，其余权限全开。"""
+def test_channel_rights_are_review_minimal() -> None:
+	"""频道：只授审核需要的 4 项，其余（含「添加新管理员」）全部 False。"""
 	rights = admin_rights("channel")
 
+	assert {name for name, allowed in rights.items() if allowed} == {
+		"can_manage_chat", "can_delete_messages",
+		"can_post_messages", "can_edit_messages"}
 	assert {name for name, allowed in rights.items() if not allowed} == {
 		"can_promote_members", "is_anonymous"}
-	assert rights["can_manage_chat"] is True
-	assert rights["can_delete_messages"] is True
-	assert rights["can_restrict_members"] is True
-	assert rights["can_invite_users"] is True
-	assert rights["can_change_info"] is True
 
 
 def test_admin_rights_follow_chat_type() -> None:
@@ -236,16 +234,16 @@ def test_admin_rights_follow_chat_type() -> None:
 	channel = admin_rights("channel")
 	group = admin_rights("supergroup")
 
-	assert "can_post_messages" in channel
-	assert "can_edit_messages" in channel
-	assert "can_manage_direct_messages" in channel
+	assert set(channel) == {
+		"can_manage_chat", "can_delete_messages",
+		"can_post_messages", "can_edit_messages",
+		"can_promote_members", "is_anonymous"}
+	assert set(group) == {
+		"can_manage_chat", "can_delete_messages", "can_pin_messages",
+		"can_promote_members", "is_anonymous"}
 	assert "can_pin_messages" not in channel
-	assert "can_manage_topics" not in channel
-
-	assert "can_pin_messages" in group
-	assert "can_manage_topics" in group
-	assert "can_manage_tags" in group
 	assert "can_post_messages" not in group
+	assert group["can_pin_messages"] is True
 	assert group["can_promote_members"] is False
 
 
@@ -279,7 +277,11 @@ def test_ptb_builds_the_admin_add_request(monkeypatch) -> None:
 	assert data["chat_id"] == TRANSIT_ID
 	assert data["user_id"] == 42
 	assert data["can_promote_members"] is False
-	assert data["can_send_welcome_messages"] is True  # api_kwargs 透传
+	# 只发审核需要的 4 项 + 两个 False；不认识的参数一个都不传
+	assert {name for name, value in data.items() if value is True} == {
+		"can_manage_chat", "can_delete_messages",
+		"can_post_messages", "can_edit_messages"}
+	assert "can_send_welcome_messages" not in data
 	assert "can_pin_messages" not in data
 
 
@@ -547,7 +549,7 @@ def test_promote_promotes_all_members_without_rights(monkeypatch) -> None:
 	assert call["is_anonymous"] is False
 	assert call["can_post_messages"] is True  # 频道专属权限
 	assert "can_pin_messages" not in call  # 群组专属权限不传给频道
-	assert call["api_kwargs"] == {"can_send_welcome_messages": True}
+	assert "can_send_welcome_messages" not in call
 	assert seen["cache"] == ["44", "43"]  # 授权成功立刻作废成员缓存
 	# 只私聊通知「本次真的拿到权限」的其他人；发起人自己只看汇总
 	assert bot.messages == [{
@@ -595,8 +597,8 @@ def test_supergroup_member_gets_group_rights(monkeypatch) -> None:
 
 	call = bot.calls[0]
 	assert call["can_pin_messages"] is True
-	assert call["can_manage_topics"] is True
 	assert "can_post_messages" not in call
+	assert "can_manage_topics" not in call
 
 
 def test_promote_skips_when_everyone_is_admin(monkeypatch) -> None:

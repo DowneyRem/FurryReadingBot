@@ -1,19 +1,24 @@
-"""中转频道授予管理权限：把新成员升成管理员。
+"""中转频道授予管理权限：只给审核需要的最小集合。
 
-产品语义：**除了「添加新管理员」（`can_promote_members`）之外全给**。
+产品语义：**只授审核相关的 4 项**——管理聊天 / 发消息 / 编辑消息 / 删除消息。
 `is_anonymous` 也不开——那是「匿名身份」，不是管理能力，审核回执得对得上人。
+
+不授改频道信息 / 邀请用户 / 限制成员 / 故事 / 私信 / 视频聊天：
+这些权限 Bot 自己通常也没有（授出会直接 `Right_forbidden`），
+而且给每个申请者这些能力是明显的权限扩散。
 
 Bot API 的权限项分聊天类型（见 `promoteChatMember`）：
 
-	频道专属      can_post_messages / can_edit_messages / can_manage_direct_messages
-	群组专属      can_pin_messages / can_manage_topics / can_manage_tags
-	两种都支持    can_manage_chat / can_change_info / can_delete_messages / …
+	频道专属      can_post_messages / can_edit_messages
+	群组专属      can_pin_messages
+	两种都支持    can_manage_chat / can_delete_messages
 
 所以按 `chat.type` 只传对应的那一组，不给不支持的聊天类型塞参数。
 
 前提：Bot 自己在中转频道是管理员，并且**拥有这里要授予的每一项权限
 （含「添加新管理员」）**——Telegram 不允许把管理员自己没有的权限授出去，
-缺权限时接口会报错。失败只记日志、返回 False：一次授权失败不该打断轮询。
+缺权限时接口会报 `Right_forbidden`。失败只记日志、返回 False：
+一次授权失败不该打断轮询。
 """
 
 from __future__ import annotations
@@ -29,37 +34,25 @@ from handlers.telegram.takedown import chat_target
 
 logger = logging.getLogger(__name__)
 
-# 频道 / 群组都支持的管理权限
+# 审核够用的最小集合：Bot 在频道里能稳定拿到、也确实用得上
 _COMMON_RIGHTS: dict[str, bool] = {
 	"can_manage_chat": True,
-	"can_change_info": True,
 	"can_delete_messages": True,
-	"can_restrict_members": True,
-	"can_invite_users": True,
-	"can_manage_video_chats": True,
-	"can_post_stories": True,
-	"can_edit_stories": True,
-	"can_delete_stories": True,
 }
-# 频道专属
+# 频道专属：发消息 / 编辑消息（编辑别人的消息 = 审核台改卡片）
 _CHANNEL_RIGHTS: dict[str, bool] = {
 	"can_post_messages": True,
 	"can_edit_messages": True,
-	"can_manage_direct_messages": True,
 }
-# 群组 / 超级群组专属
+# 群组 / 超级群组专属：置顶审核卡片
 _GROUP_RIGHTS: dict[str, bool] = {
 	"can_pin_messages": True,
-	"can_manage_topics": True,
-	"can_manage_tags": True,
 }
 # 明确不授予的两项：加新管理员是这次特意留出的口子；匿名不是管理能力
 _DENIED_RIGHTS: dict[str, bool] = {
 	"can_promote_members": False,
 	"is_anonymous": False,
 }
-# PTB 22.8 还没收录这个参数，用 api_kwargs 透传（Bot API 10.0 起的「欢迎消息」权限）
-_EXTRA_RIGHTS: dict[str, bool] = {"can_send_welcome_messages": True}
 # Telegram 只在这两种聊天里提供「加管理员」，普通群组调这个接口必失败
 SUPPORTED_CHAT_TYPES = frozenset({"channel", "supergroup"})
 
@@ -129,7 +122,6 @@ async def _promote(
 	await bot.promote_chat_member(
 		chat_id=chat_target(chat_id),
 		user_id=int(user_id),
-		api_kwargs=dict(_EXTRA_RIGHTS),
 		**rights,
 	)
 
