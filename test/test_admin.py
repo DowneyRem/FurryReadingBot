@@ -17,11 +17,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import logging
 from types import SimpleNamespace
 
 from telegram import Bot
 from telegram.constants import ParseMode
-from telegram.error import RetryAfter
+from telegram.error import Forbidden, RetryAfter
 
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 
@@ -903,4 +904,39 @@ def test_promote_is_mutexed(monkeypatch) -> None:
 	assert bot.calls == []
 	assert update.effective_message.replies == [admin_module.PROMOTE_BUSY]
 	assert seen["receipts"] == []
+
+
+
+def test_notify_promoted_forbidden_is_quiet(caplog) -> None:
+	"""对方没启动过 Bot：Forbidden 是预期情况，只记一行 INFO，不打 traceback。"""
+	class BlockedBot:
+		async def send_message(self, **kwargs):
+			raise Forbidden("bot can't initiate conversation with a user")
+
+	with caplog.at_level(logging.INFO, logger="handlers.admin"):
+		ok = run(admin_module.notify_promoted(
+			BlockedBot(), 42, SimpleNamespace(id=1, first_name="发起人")))
+
+	assert ok is False
+	record = caplog.records[-1]
+	assert record.levelno == logging.INFO
+	assert record.exc_info is None
+	assert "42" in record.getMessage()
+	assert "未启动 Bot" in record.getMessage()
+
+
+def test_notify_promoted_unexpected_error_keeps_traceback(caplog) -> None:
+	"""真正的异常（网络 / 代码问题）仍按 WARNING 记 traceback。"""
+	class BrokenBot:
+		async def send_message(self, **kwargs):
+			raise RuntimeError("boom")
+
+	with caplog.at_level(logging.WARNING, logger="handlers.admin"):
+		ok = run(admin_module.notify_promoted(
+			BrokenBot(), 42, SimpleNamespace(id=1, first_name="发起人")))
+
+	assert ok is False
+	record = caplog.records[-1]
+	assert record.levelno == logging.WARNING
+	assert record.exc_info is not None
 

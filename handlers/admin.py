@@ -31,6 +31,7 @@ from typing import Any, Iterable
 
 from telegram import Update
 from telegram.constants import ParseMode
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 
 from config import TRANSIT_CHANNEL
@@ -199,15 +200,25 @@ def find_member_id(username: str) -> str | None:
 
 
 async def notify_promoted(bot: Any, user_id: str | int, inviter: Any) -> bool:
-	"""私聊告诉刚拿到权限的人；失败（没启动过 Bot / 拉黑）只记日志。"""
+	"""私聊告诉刚拿到权限的人；失败只返回 False，不打断批量授权。
+
+	`Forbidden`（对方没启动过 Bot / 拉黑）和 `BadRequest`（对方账号不可达）
+	都是预期情况，只记一行 INFO；其它异常才是需要 traceback 的问题。
+	"""
 	try:
 		await bot.send_message(
 			chat_id=int(user_id),
 			text=PROMOTED_DM.format(inviter=user_name(inviter)),
 		)
 		return True
+	except Forbidden:
+		logger.info("私聊通知跳过 user=%s：对方未启动 Bot 或已拉黑", user_id)
+		return False
+	except BadRequest as exc:
+		logger.info("私聊通知跳过 user=%s：%s", user_id, exc)
+		return False
 	except Exception:
-		logger.info("私聊通知授权结果失败 user=%s", user_id, exc_info=True)
+		logger.warning("私聊通知失败 user=%s", user_id, exc_info=True)
 		return False
 
 
@@ -246,7 +257,8 @@ async def on_member_joined(
 	# 手动升成管理员也记进名册：以后被降权成普通成员，`/promote` 还能覆盖到他
 	if status in ADMIN_STATUSES:
 		remember_member(user)
-		logger.info(
+		# 授权本身已有 INFO 日志（这里多半是 /promote 的回推），名册记录降到 DEBUG
+		logger.debug(
 			"中转频道成员 %s（#u%s）已是管理员，记入名册", user_name(user), user.id)
 		return
 
