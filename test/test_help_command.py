@@ -95,8 +95,14 @@ def test_check_command_only_listed_in_admin_section() -> None:
 
 
 def test_promote_command_is_public() -> None:
-	"""/promote 面向中转频道成员，非管理员也要能看到用法。"""
-	assert "/promote 给频道内非管理员批量授权" in help_text(is_admin=False)
+	"""/promote 面向中转频道成员，非管理员也要能看到用法。
+
+	只断言命令本身在公开段：具体说明文案由运营决定，测试不绑死措辞。
+	"""
+	text = help_text(is_admin=False)
+
+	assert "/promote" in text
+	assert "/promote" not in "\n".join(ADMIN_COMMANDS)
 
 
 def test_help_command_hides_admin_commands_for_member(monkeypatch) -> None:
