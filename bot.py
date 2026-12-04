@@ -31,7 +31,7 @@ LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
 # 轮询订阅的 update 类型：命令 / 私聊文字、按钮回调、成员变动。
 # Telegram 默认**不推送** `chat_member`（新成员加入、权限变化），
-# 不显式订阅的话「新成员进中转频道自动授权」永远不会触发。
+# 不显式订阅的话「新成员进中转频道发 /promote 提示」永远不会触发。
 ALLOWED_UPDATES = ("message", "callback_query", "chat_member")
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,8 @@ def build_app() -> Application:
 	app.add_handler(CommandHandler("furryadd", add_furry))
 	app.add_handler(CommandHandler("blackremove", remove_black))
 	app.add_handler(CommandHandler("furryremove", remove_furry))
+	# /promote：中转频道成员私聊申请管理权限（进频道只发提示，不再自动授权）
+	app.add_handler(CommandHandler("promote", promote_cmd))
 
 	# 注册「非命令的私聊文字」
 	app.add_handler(
@@ -113,7 +115,7 @@ def build_app() -> Application:
 		)
 	)
 
-	# 中转频道：新成员加入后自动授予管理权限（除「添加新管理员」外全开）
+	# 中转频道：新成员加入后只在频道里发「私聊 /promote」提示（授权要自己申请）
 	app.add_handler(ChatMemberHandler(on_member_joined, ChatMemberHandler.CHAT_MEMBER))
 
 	app.add_handler(CallbackQueryHandler(button_callback))
@@ -134,7 +136,7 @@ def main() -> None:
 
 	logger.info("Bot 启动中……")
 	print("Bot 启动中……")
-	# 便于确认跑的是哪份配置：Telegram 默认不推送 chat_member，缺了自动授权就一定不生效
+	# 便于确认跑的是哪份配置：Telegram 默认不推送 chat_member，缺了新成员提示就一定不生效
 	logger.info("轮询订阅 update 类型：%s", ", ".join(ALLOWED_UPDATES))
 	app.run_polling(
 		drop_pending_updates=False,

@@ -80,3 +80,16 @@ def test_transit_join_handler_is_registered(monkeypatch) -> None:
 	]
 
 	assert bot.on_member_joined in callbacks
+
+
+def test_promote_command_is_registered(monkeypatch) -> None:
+	"""/promote 必须有 handler：新成员拿管理权限只能靠它。"""
+	app = build_test_app(monkeypatch)
+	callbacks = [
+		handler.callback
+		for group in app.handlers.values()
+		for handler in group
+		if isinstance(handler, CommandHandler) and "promote" in handler.commands
+	]
+
+	assert callbacks == [bot.promote_cmd]
