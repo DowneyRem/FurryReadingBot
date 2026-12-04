@@ -134,6 +134,8 @@ def main() -> None:
 
 	logger.info("Bot 启动中……")
 	print("Bot 启动中……")
+	# 便于确认跑的是哪份配置：Telegram 默认不推送 chat_member，缺了自动授权就一定不生效
+	logger.info("轮询订阅 update 类型：%s", ", ".join(ALLOWED_UPDATES))
 	app.run_polling(
 		drop_pending_updates=False,
 		allowed_updates=ALLOWED_UPDATES,

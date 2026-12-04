@@ -290,15 +290,15 @@ def test_admin_removal_is_not_undone(monkeypatch) -> None:
 	assert bot.calls == []
 
 
-def test_unbanned_member_is_not_made_admin(monkeypatch) -> None:
-	"""封禁后解封（kicked → member）是管理员的手动操作，不自动授权。"""
+def test_unbanned_member_becomes_admin(monkeypatch) -> None:
+	"""被踢后再拉回来（kicked → member）等同于重新加入，照常授权。"""
 	patch(monkeypatch)
 	bot = FakeBot()
 
 	run(admin_module.on_member_joined(
 		make_update(before="kicked", after="member"), FakeContext(bot)))
 
-	assert bot.calls == []
+	assert len(bot.calls) == 1
 
 
 def test_admin_add_skips_bots(monkeypatch) -> None:
@@ -394,8 +394,8 @@ def test_admin_add_gives_up_after_repeated_flood() -> None:
 	assert bot.attempts == 2
 
 
-def test_failed_admin_add_only_logs(monkeypatch) -> None:
-	"""Telegram 报错（Bot 权限不够等）不能打断轮询，也不清缓存、不发回执。"""
+def test_failed_admin_add_sends_receipt(monkeypatch) -> None:
+	"""Telegram 报错（Bot 权限不够等）不能打断轮询：不清缓存，但要在频道里留 ❌ 回执。"""
 	seen = patch(monkeypatch)
 	bot = FakeBot(error=RuntimeError("Bad Request: not enough rights"))
 
@@ -403,7 +403,12 @@ def test_failed_admin_add_only_logs(monkeypatch) -> None:
 
 	assert bot.calls == []
 	assert seen["cache"] == []
-	assert seen["receipts"] == []
+	assert seen["receipts"] == [(
+		"#中转频道自动授权\n"
+		'❌ <a href="tg://user?id=42">新 管理</a> 自动授权失败\n'
+		"请检查 Bot 的频道权限（发 /check 查看）",
+		ParseMode.HTML,
+	)]
 
 
 if __name__ == "__main__":

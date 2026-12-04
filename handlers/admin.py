@@ -34,8 +34,8 @@ from handlers.telegram import (
 
 logger = logging.getLogger(__name__)
 
-# 加进来之前的状态：只认「本来不在频道里」，才算新成员加入
-ABSENT_STATUSES = frozenset({"left"})
+# 加进来之前的状态：本来不在频道里（`kicked` = 被踢后再拉回来，等同于重新加入）
+ABSENT_STATUSES = frozenset({"left", "kicked"})
 # 加进来之后的状态：member / restricted（受限成员也算在频道里）
 JOINED_STATUSES = frozenset({"member", "restricted"})
 
@@ -84,13 +84,36 @@ def joined_log_text(user: Any) -> str:
 	return "\n".join(["#中转频道自动授权", f"{linked} 已自动授权"])
 
 
+def failed_log_text(user: Any) -> str:
+	"""自动授权失败的回执：先说明失败，再指向 `/check` 查权限。
+
+	没有这条的话，权限不足只写日志，管理员在频道里看不到任何反应。
+	"""
+	linked = f'<a href="tg://user?id={user.id}">{html.escape(user_name(user))}</a>'
+	return "\n".join([
+		"#中转频道自动授权",
+		f"❌ {linked} 自动授权失败",
+		"请检查 Bot 的频道权限（发 /check 查看）",
+	])
+
+
 async def on_member_joined(
 		update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	"""`chat_member`：新成员进中转频道就授予管理权限。"""
 	change = update.chat_member
-	if change is None or not is_transit_chat(change.chat):
+	if change is None:
+		logger.debug("不是 chat_member（my_chat_member 等），跳过")
+		return
+	if not is_transit_chat(change.chat):
+		logger.debug("chat_member 不是中转频道，跳过 chat=%s", change.chat.id)
 		return
 	if not is_new_member(change):
+		# 中转频道里的成员变动本来就少，这里用 INFO 方便排查「为什么没授权」
+		logger.info(
+			"中转频道成员变动，不授权：user=%s %s → %s",
+			change.new_chat_member.user.id,
+			_status_name(change.old_chat_member),
+			_status_name(change.new_chat_member))
 		return
 
 	user = change.new_chat_member.user
@@ -98,9 +121,12 @@ async def on_member_joined(
 		logger.info("跳过机器人成员 user=%s：不给机器人自动授权", user.id)
 		return
 
+	logger.info("中转频道新成员 %s（#u%s），开始授权", user_name(user), user.id)
 	# 普通群组不支持加管理员：适配层会挡掉并记日志，这里照常往下走
 	if not await promote_to_transit_admin(
 			context.bot, change.chat.id, user.id, chat_type=change.chat.type):
+		await send_transit_message(
+			context, failed_log_text(user), parse_mode=ParseMode.HTML)
 		return
 
 	# 不清缓存的话，这位新管理员最长 60 秒内仍会被当成普通成员
