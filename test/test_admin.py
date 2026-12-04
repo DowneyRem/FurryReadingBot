@@ -355,7 +355,7 @@ def test_admin_add_gives_up_after_repeated_flood() -> None:
 
 
 def test_new_member_gets_promote_hint(monkeypatch) -> None:
-	"""新成员进频道：只发「私聊 /promote」提示，不授权。"""
+	"""新成员进频道：只发深链提示，不授权。"""
 	seen = patch(monkeypatch)
 	bot = FakeBot()
 
@@ -366,8 +366,8 @@ def test_new_member_gets_promote_hint(monkeypatch) -> None:
 	assert seen["store"].members == {"42": "新 管理"}  # 记进名册，/promote 才有对象
 	assert seen["receipts"] == [(
 		"#中转频道新成员\n"
-		"想获得本频道管理权限：私聊 Bot 发送 /promote\n"
-		"👉 https://t.me/TransitBot",
+		"想获得本频道管理权限：点下面的链接直接申请\n"
+		"👉 https://t.me/TransitBot?start=promote",
 		None,
 	)]
 
@@ -391,7 +391,7 @@ def test_hint_goes_to_transit_channel(monkeypatch) -> None:
 	assert len(sent) == 1
 	assert sent[0]["chat_id"] == str(TRANSIT_ID)
 	assert sent[0]["text"].startswith("#中转频道新成员\n")
-	assert "私聊 Bot 发送 /promote" in sent[0]["text"]
+	assert "?start=promote" in sent[0]["text"]
 	assert sent[0]["parse_mode"] is None
 	assert sent[0]["disable_web_page_preview"] is True
 
@@ -412,7 +412,7 @@ def test_unbanned_member_gets_hint(monkeypatch) -> None:
 		make_update(before="kicked", after="member"), FakeContext(FakeBot())))
 
 	assert len(seen["receipts"]) == 1
-	assert "私聊 Bot 发送 /promote" in seen["receipts"][0][0]
+	assert "?start=promote" in seen["receipts"][0][0]
 
 
 def test_manual_admin_add_is_recorded(monkeypatch) -> None:
@@ -939,4 +939,48 @@ def test_notify_promoted_unexpected_error_keeps_traceback(caplog) -> None:
 	record = caplog.records[-1]
 	assert record.levelno == logging.WARNING
 	assert record.exc_info is not None
+
+
+
+def test_promote_deeplink_targets_caller_only(monkeypatch) -> None:
+	"""入群提示深链：只给点链接的人授权，不触发批量。"""
+	seen = patch(monkeypatch)
+	bot = FakeBot(admins=(1,))
+	update = make_promote_update(user_id=42)
+
+	run(admin_module.promote_from_deeplink(update, FakeContext(bot)))
+
+	assert bot.admin_queries == []  # 不拉管理员列表 = 没有走批量
+	assert [call["user_id"] for call in bot.calls] == [42]
+	assert seen["cache"] == ["42"]
+	assert update.effective_message.replies[-1] == (
+		admin_module.TARGET_DONE.format(name="42"))
+
+
+def test_promote_deeplink_requires_private_chat(monkeypatch) -> None:
+	"""深链只在私聊里有效。"""
+	seen = patch(monkeypatch)
+	bot = FakeBot()
+	update = make_promote_update(chat_type="supergroup")
+
+	run(admin_module.promote_from_deeplink(update, FakeContext(bot)))
+
+	assert bot.calls == []
+	assert update.effective_message.replies == [admin_module.PRIVATE_ONLY]
+	assert seen["receipts"] == []
+
+
+def test_start_routes_promote_deeplink(monkeypatch) -> None:
+	"""/start promote 交给深链入口，而不是回欢迎语。"""
+	start_module = importlib.import_module("handlers.start")
+	called: list = []
+
+	async def fake(update, context):
+		called.append(update)
+
+	monkeypatch.setattr(start_module, "promote_from_deeplink", fake)
+
+	run(start_module.start(SimpleNamespace(), FakeContext(FakeBot(), ["promote"])))
+
+	assert len(called) == 1
 

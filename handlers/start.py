@@ -4,6 +4,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import FURRY_READING
+from handlers.admin import promote_from_deeplink
 from handlers.telegram import (
 	all_chats_rights,
 	chats_report_text,
@@ -35,6 +36,12 @@ ADMIN_COMMANDS = (
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+	# 入群提示里的深链：t.me/<bot>?start=promote → 只给点击者本人授权
+	args = list(getattr(context, "args", []) or [])
+	if args and str(args[0]).strip().lower() == "promote":
+		await promote_from_deeplink(update, context)
+		return
+
 	text = [
 		f"你好，我是 {FURRY_READING} 的小说分享投稿 Bot",
 		f"向我发送 Pixiv / Linpx 小说链接即可下载",

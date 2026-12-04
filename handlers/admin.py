@@ -132,16 +132,19 @@ def user_link(user: Any) -> str:
 
 
 def join_hint_text(bot_username: str = "") -> str:
-	"""新成员入群提示：私聊 Bot 发 `/promote` 就能拿管理权限。
+	"""新成员入群提示：点深链直接申请管理权限。
 
-	带 Bot 的 `t.me` 链接，省得对方再去搜；拿不到 username 就只写命令。
+	`?start=promote` 会让 Telegram 打开 Bot 并自动发送 `/start promote`，
+	Bot 侧把它当作「只给自己授权」；拿不到 username 时退回手打命令。
 	"""
 	lines = [
 		"#中转频道新成员",
-		"想获得本频道管理权限：私聊 Bot 发送 /promote",
+		"想获得本频道管理权限：点下面的链接直接申请",
 	]
 	if bot_username:
-		lines.append(f"👉 https://t.me/{bot_username}")
+		lines.append(f"👉 https://t.me/{bot_username}?start=promote")
+	else:
+		lines.append("👉 私聊 Bot 发送 /promote")
 	return "\n".join(lines)
 
 
@@ -356,6 +359,35 @@ async def promote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 	async with _promote_lock:
 		await _run_promote(message, context, user, arg)
+
+
+async def promote_from_deeplink(
+		update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+	"""/start promote 深链：只给点链接的人自己授权。
+
+	入群提示里的 `?start=promote` 会触发它；和 `/promote` 共用校验与回执，
+	但目标固定为发起人自己，**不会**因为「没带参数」而批量授权所有人。
+	"""
+	message = update.effective_message
+	user = update.effective_user
+	if message is None or user is None:
+		return
+
+	chat = update.effective_chat
+	if chat_type_name(getattr(chat, "type", None)) != "private":
+		await message.reply_text(PRIVATE_ONLY)
+		return
+
+	if not TRANSIT_CHANNEL:
+		await message.reply_text(NO_TRANSIT)
+		return
+
+	if _promote_lock.locked():
+		await message.reply_text(PROMOTE_BUSY)
+		return
+
+	async with _promote_lock:
+		await _run_promote(message, context, user, str(user.id))
 
 
 async def _run_promote(
