@@ -226,7 +226,7 @@ def test_channel_rights_are_review_minimal() -> None:
 		"can_manage_chat", "can_delete_messages",
 		"can_post_messages", "can_edit_messages"}
 	assert {name for name, allowed in rights.items() if not allowed} == {
-		"can_promote_members", "is_anonymous"}
+		"can_promote_members", "can_restrict_members", "is_anonymous"}
 
 
 def test_admin_rights_follow_chat_type() -> None:
@@ -237,14 +237,17 @@ def test_admin_rights_follow_chat_type() -> None:
 	assert set(channel) == {
 		"can_manage_chat", "can_delete_messages",
 		"can_post_messages", "can_edit_messages",
-		"can_promote_members", "is_anonymous"}
+		"can_promote_members", "can_restrict_members", "is_anonymous"}
 	assert set(group) == {
 		"can_manage_chat", "can_delete_messages", "can_pin_messages",
-		"can_promote_members", "is_anonymous"}
+		"can_promote_members", "can_restrict_members", "is_anonymous"}
 	assert "can_pin_messages" not in channel
 	assert "can_post_messages" not in group
 	assert group["can_pin_messages"] is True
 	assert group["can_promote_members"] is False
+	# 必须显式传 False：广播频道 promotion 缺省会被 Bot API 补成 True
+	assert channel["can_restrict_members"] is False
+	assert group["can_restrict_members"] is False
 
 
 def test_admin_rights_match_ptb_signature() -> None:
@@ -277,6 +280,8 @@ def test_ptb_builds_the_admin_add_request(monkeypatch) -> None:
 	assert data["chat_id"] == TRANSIT_ID
 	assert data["user_id"] == 42
 	assert data["can_promote_members"] is False
+	# 广播频道：缺省 can_restrict_members 会被 Bot API 自动补成 True，必须显式传 False
+	assert data["can_restrict_members"] is False
 	# 只发审核需要的 4 项 + 两个 False；不认识的参数一个都不传
 	assert {name for name, value in data.items() if value is True} == {
 		"can_manage_chat", "can_delete_messages",
@@ -546,6 +551,7 @@ def test_promote_promotes_all_members_without_rights(monkeypatch) -> None:
 	call = bot.calls[0]
 	assert call["chat_id"] == TRANSIT_ID
 	assert call["can_promote_members"] is False
+	assert call["can_restrict_members"] is False  # 频道必须显式 False，否则被补 True
 	assert call["is_anonymous"] is False
 	assert call["can_post_messages"] is True  # 频道专属权限
 	assert "can_pin_messages" not in call  # 群组专属权限不传给频道
@@ -597,6 +603,7 @@ def test_supergroup_member_gets_group_rights(monkeypatch) -> None:
 
 	call = bot.calls[0]
 	assert call["can_pin_messages"] is True
+	assert call["can_restrict_members"] is False
 	assert "can_post_messages" not in call
 	assert "can_manage_topics" not in call
 

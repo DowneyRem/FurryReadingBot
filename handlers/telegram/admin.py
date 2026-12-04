@@ -7,6 +7,11 @@
 这些权限 Bot 自己通常也没有（授出会直接 `Right_forbidden`），
 而且给每个申请者这些能力是明显的权限扩散。
 
+注意 `can_restrict_members` **必须显式传 False**：广播频道（`chat.type == channel`）
+的 promotion 在缺省该项时会被 Bot API 自动补成 True
+（见 telegram-bot-api `process_promote_chat_member_query`），Bot 自己没有
+「限制成员」权限就会直接 `Right_forbidden`——这是「只授 4 项却仍然失败」的真正原因。
+
 Bot API 的权限项分聊天类型（见 `promoteChatMember`）：
 
 	频道专属      can_post_messages / can_edit_messages
@@ -48,9 +53,12 @@ _CHANNEL_RIGHTS: dict[str, bool] = {
 _GROUP_RIGHTS: dict[str, bool] = {
 	"can_pin_messages": True,
 }
-# 明确不授予的两项：加新管理员是这次特意留出的口子；匿名不是管理能力
+# 明确不授予的三项：加新管理员是这次特意留出的口子；匿名不是管理能力；
+# can_restrict_members 必须显式传 False —— 广播频道的 promotion 缺省会被
+# Bot API 自动补成 True，Bot 没有这项权限就会 Right_forbidden。
 _DENIED_RIGHTS: dict[str, bool] = {
 	"can_promote_members": False,
+	"can_restrict_members": False,
 	"is_anonymous": False,
 }
 # Telegram 只在这两种聊天里提供「加管理员」，普通群组调这个接口必失败
