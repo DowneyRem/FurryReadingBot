@@ -40,7 +40,8 @@ from typing import Any
 
 
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-SPLIT_RE = re.compile(r"[\s/,，、|;；]+")
+# 来源标签的唯一分隔符：只按 / 拆（不含空格、逗号等）
+SPLIT_RE = re.compile(r"/+")
 # 顶层非标签的保留键
 RESERVED = {"meta"}
 MATCH_MODES = {"casefold"}
@@ -75,6 +76,11 @@ def _surface(raw: str) -> str:
 	"""展示用的原样写法：NFKC + 去前导 #，其余保持来源大小写。"""
 	text = unicodedata.normalize("NFKC", raw).strip()
 	return text.lstrip("#＃").strip()
+
+
+def _split_surface_pieces(surface: str) -> list[str]:
+	"""只按 ``/`` 拆成非空片段，保留各片段在来源里的表面写法。"""
+	return [piece.strip() for piece in SPLIT_RE.split(surface) if piece.strip()]
 
 
 def _is_str_list(value: Any) -> bool:
@@ -287,25 +293,29 @@ class Vocabulary:
 
 
 	def resolve_one(self, raw: str) -> list[str] | None:
-		"""任意来源写法 → 命中的规范名；完全不命中返回 None。"""
-		key = normalize(raw)
-		if not key:
+		"""任意来源写法 → 命中的规范名；完全不命中返回 None。
+
+		一律先按 ``/`` 拆分，再对每个片段独立匹配（无整串优先）。
+		不含 ``/`` 时等价于单片段整串匹配（带空格的别名如 ``Gay Furry`` 仍可命中）。
+		"""
+		surface = _surface(raw)
+		if not normalize(surface):
 			return None
-		hit = self.alias_index.get(key)
-		if hit is not None:  # 整串优先：允许带空格的来源标签
-			return [hit]
-		pieces = [piece for piece in SPLIT_RE.split(key) if piece]
-		if len(pieces) > 1:  # 再按分隔符拆：gay/furry、R18,兽人
-			names = [self.alias_index.get(piece) for piece in pieces]
-			if all(name is not None for name in names):
-				return list(dict.fromkeys(names))  # 去重：gay/gay 只算一次
-		return None
+		hits: list[str] = []
+		for piece in _split_surface_pieces(surface):
+			name = self.alias_index.get(normalize(piece))
+			if name is not None and name not in hits:
+				hits.append(name)
+		return hits or None
 
 
 	def resolve_all(
 		self, raws: Iterable[str], *, record: bool = True
 	) -> tuple[list[str], list[str]]:
 		"""批量解析 → （已排序的规范名，未识别的原始串）。
+
+		一律按 ``/`` 拆分，片段独立匹配：命中的进规范集合，未命中的片段
+		各自进入 residual（不再把整串 ``A/B/C`` 记成一条未知）。
 
 		解析到此为止：这是**唯一的留档点**——未识别写法默认写进
 		`data/unknown_tags.json`（同一次调用内去重，`count` 记「作品数」）。
@@ -314,12 +324,20 @@ class Vocabulary:
 		out: set[str] = set()
 		rest: list[str] = []
 		for raw in raws:
-			hits = self.resolve_one(raw)
-			if hits is None:
-				rest.append(raw)
+			if not isinstance(raw, str):
 				continue
-			for name in hits:
-				out |= self.resolve(name)
+			surface = _surface(raw)
+			if not normalize(surface):
+				continue
+			for piece in _split_surface_pieces(surface):
+				piece_key = normalize(piece)
+				if not piece_key:
+					continue
+				name = self.alias_index.get(piece_key)
+				if name is not None:
+					out |= self.resolve(name)
+				else:
+					rest.append(piece)
 		if record and rest:
 			_record_residual(rest)
 		return sorted(out, key=self.sort_key), rest

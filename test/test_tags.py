@@ -157,22 +157,39 @@ def test_resolve_never_returns_compound_by_default() -> None:
 
 
 # ---------- 匹配 ----------
-def test_whole_string_alias_wins_over_split() -> None:
+def test_space_alias_matches_as_single_piece() -> None:
+	"""不含 / 时整串匹配（带空格的别名仍可用）。"""
 	vocab = make_vocab()
 	assert vocab.resolve_one("Gay Furry") == ["GayFurry"]
 	assert vocab.resolve_one("ケモホモ") == ["GayFurry"]
 
 
-def test_resolve_one_splits_on_separators() -> None:
+def test_resolve_one_splits_only_on_slash() -> None:
+	"""只按 / 拆分；逗号等其它字符不拆。"""
 	vocab = make_vocab()
 	assert vocab.resolve_one("gay/furry") == ["Gay", "Furry"]
-	assert vocab.resolve_one("R18,獸人") == ["R18", "Furry"]
 	assert vocab.resolve_one("gay/gay") == ["Gay"]  # 重复段去重
+	# 逗号不是分隔符：整串不在词表 → 未命中
+	assert vocab.resolve_one("R18,獸人") is None
 
 
-def test_resolve_one_requires_every_piece() -> None:
+def test_slash_tags_split_directly_without_whole_priority() -> None:
+	"""按 / 直接拆分、片段独立匹配；不做整串优先。"""
 	vocab = make_vocab()
-	assert vocab.resolve_one("gay/完全未知") is None
+	# 全部命中
+	assert vocab.resolve_one("gay/furry") == ["Gay", "Furry"]
+	# 部分命中：已知片段仍返回，不再因未知片段整串失败
+	assert vocab.resolve_one("gay/完全未知") == ["Gay"]
+	# 全部未知
+	assert vocab.resolve_one("完全未知A/完全未知B") is None
+
+
+def test_resolve_all_slash_partial_match_and_piece_residual() -> None:
+	"""按 / 拆：命中片段进规范集，未命中片段各自进 residual。"""
+	vocab = make_vocab()
+	tokens, rest = vocab.resolve_all(["gay/完全未知", "内射/中出"])
+	assert tokens == ["Gay"]
+	assert rest == ["完全未知", "内射", "中出"]
 
 
 def test_resolve_all_sorts_by_group_then_order() -> None:
@@ -186,7 +203,7 @@ def test_resolve_all_keeps_residual_separately() -> None:
 	vocab = make_vocab()
 	tokens, rest = vocab.resolve_all(["兽化", "完全未知", ""])
 	assert tokens == ["Furry", "Transformation", "Transfur"]
-	assert rest == ["完全未知", ""]
+	assert rest == ["完全未知"]
 
 
 # ---------- 缓存安全 ----------
@@ -299,6 +316,20 @@ def test_resolve_all_records_by_default(
 	# resolve() 仍不写盘：入参是规范名，不命中属于调用方写错名
 	assert vocab.resolve("完全未知") == set()
 	assert archived(_isolated_unknown_store) == {"完全未知": 1}
+
+
+def test_slash_unknown_pieces_are_recorded_separately(
+	_isolated_unknown_store: UnknownTagStore,
+) -> None:
+	"""含 / 的未知片段按拆分后的写法分别留档，不记整串。"""
+	vocab = make_vocab()
+	tokens, residual = vocab.resolve_all(["gay/内射/中出"])
+	assert tokens == ["Gay"]
+	assert residual == ["内射", "中出"]
+	assert archived(_isolated_unknown_store) == {"内射": 1, "中出": 1}
+	# 同一次调用内重复片段只记一次
+	vocab.resolve_all(["内射/中出/内射"])
+	assert archived(_isolated_unknown_store) == {"内射": 2, "中出": 2}
 
 
 def test_resolve_all_can_skip_recording(
