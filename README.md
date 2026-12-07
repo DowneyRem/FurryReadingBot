@@ -1,5 +1,5 @@
 <div align="center">
-<img width="192" src="docs/icon.png" alt="Pixiv BookSource"/>
+<img width="192" src="docs/icon.png" alt="Furry Reading Bot"/>
 
 # Furry Reading Bot
 ### 🐺 [兽人阅读频道](https://t.me/FurryReading) 的 [小说分享 Bot](https://t.me/FurryReadingBot)
@@ -31,22 +31,43 @@
 
 
 ## 🤖 可用命令
-| 命令 | 作用 |
-|---|----|
-| `/start` | 开始 |
-| `/help` | 查看命令 |
-| `/sponsor` | 众筹支持 & 代码开源地址 |
-| `/down <链接>` | 下载小说（等同直接发送链接）|
-| `/furry <作者ID或链接>` | 申请收录兽人作者 |
-| `/black <作者ID或链接>` | 作者本人申请下架 |
-| `/promote [用户名/UID]` | 给频道成员授权：不带参数=所有非管理员；带参数=指定用户（私聊发送） |
+| 命令 | 参数 | 功能 |
+| :--- | :--- | :---- |
+| `/start` | 无 | 开始使用 |
+| `/help` | 无 | 查看命令 |
+| `/sponsor` | 无 | 众筹及开源地址 |
+| `/down` | `小说链接` | 下载指定链接的小说 |
+| `/furry` | `作者ID或链接`| 申请收录兽人作者 |
+| `/black` | `作者ID或链接`| 作者本人申请下架 |
+| `小说链接` | 无 | 下载指定链接的小说 |
+| `作者链接` | 无 | 申请收录兽人作者（同`/furry`）<br>作者本人申请下架（同`/black`）|
+
+
+## ⚖️ 免责声明
+- 作品版权归原作者所有。本 Bot 仅提供格式转换与缓存：本地工作文件在分享后或缓存过期后自动清理。
+- 请遵守所在地区法律法规与 Pixiv / Linpx 服务条款，严禁用于商业分发。
+- 原作者可随时申请下架，核实后我们将第一时间清理相关内容。
+- 本 Bot 按「现状」提供，不对服务可用性及人工审核结果作绝对保证。
+
+
+## 🔗 相关链接
+### 兽人阅读（频道与机器人联动）
+- 🤖 [FurryReadingBot](https://t.me/FurryReadingBot) · [GitHub](https://github.com/DowneyRem/FurryReadingBot)
+- 🔊 [兽人阅读频道](https://t.me/FurryReading)
+- 🔊 [兽人小说频道](https://t.me/FurryNovelsRE)
+
+### PixivNovelsBot（独立机器人无联动）
+- 🤖 [PixivNovelsBot](https://t.me/PixivNBot) · [GitHub](https://github.com/DowneyRem/PixivNovelsBot)
+
+### 原有项目
+- 🏛️ [FurryNovels](https://github.com/DowneyRem/FurryNovels)
 
 
 ## 📚 项目文档
 | 我想… | 看这里 |
 |---|---|
+| 查看用户流程 | [02 · 用户使用流程](docs/02-用户使用流程.md) |
 | 自己部署运行 | [07 · 配置与部署](docs/07-配置与部署.md) |
-| 查看用户流程 / FAQ | [02 · 用户使用流程](docs/02-用户使用流程.md) |
 | 修改代码 / 新增按钮 | [04 · 如何改代码](docs/04-如何改代码.md) |
 | 了解现有功能与缺口 | [01 · 功能清单与缺口](docs/01-功能清单与缺口.md) |
 | 查看内部项目结构 | [03 · 项目架构说明](docs/03-项目架构说明.md) |
@@ -55,10 +76,3 @@
 | 查看未来架构规划 | [06 · 未来架构](docs/06-未来架构.md) |
 | 查看版本改造方案 | [Upgrade.md](Upgrade.md) |
 | 维护标签词表 | [08 · 标签词表](docs/08-标签词表.md) |
-
-
-## ⚖️ 免责声明
-- 作品版权归原作者所有。本 Bot 仅提供格式转换与缓存：本地工作文件在分享后或缓存过期后自动清理。
-- 请遵守所在地区法律法规与 Pixiv / Linpx 服务条款，严禁用于商业分发。
-- 原作者可随时申请下架，核实后我们将第一时间清理相关内容。
-- 本 Bot 按「现状」提供，不对服务可用性及人工审核结果作绝对保证。
