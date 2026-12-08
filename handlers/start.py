@@ -18,8 +18,8 @@ USER_COMMANDS = (
 	# "/ping 查看 uid 和语言",
 	"/sponsor 众筹 & 代码开源",
 	"/down 下载并分享",
-	"/black 申请下架（主页链接）",
-	"/furry 申请兽人作者（主页链接）",
+	"/black 申请下架（主页链接或ID）",
+	"/furry 申请兽人作者（主页链接或ID）",
 	"/promote 申请 Bot 管理（可指定用户名/UID）",
 )
 ADMIN_COMMANDS = (
@@ -28,10 +28,10 @@ ADMIN_COMMANDS = (
 	"/review 推送待审核申请",
 	"/sync [data|linpx] 同步运行数据",
 	"/pack [26|26H1|2601] 打包小说合集",
-	"/blackadd 添加黑名单（主页链接）",
-	"/furryadd 添加兽人作者（主页链接）",
-	"/blackremove 移出黑名单（主页链接）",
-	"/furryremove 移出兽人作者（主页链接）",
+	"/blackadd 添加黑名单（主页链接或ID，可批量）",
+	"/furryadd 添加兽人作者（主页链接或ID，可批量）",
+	"/blackremove 移出黑名单（主页链接或ID，可批量）",
+	"/furryremove 移出兽人作者（主页链接或ID，可批量）",
 )
 
 
