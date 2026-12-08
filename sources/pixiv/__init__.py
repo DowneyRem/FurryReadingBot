@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 from sources.base import Novel, Series, Author, NovelSource
-from sources.utils import get_id
+from sources.utils import IdRule, get_id
 from sources.pixiv.client import PixivClient
 from sources.pixiv.errors import PixivParseError
+from sources.pixiv.links import normalize_link
 from sources.pixiv.parse import json_to_novel, json_to_series, json_to_author
 from sources.pixiv.config import AUTHOR, NOVEL, SERIES
 
 
 class PixivSource(NovelSource):
-	"""Pixiv 原站直链；Cookie 可选，R18 正文需要登录态。"""
+	"""Pixiv 原站直链；Linpx 代理链接会先归一成原站链接再按 Pixiv 解析。
+
+	Cookie 可选，R18 正文需要登录态。
+	"""
 	name = "Pixiv"
 	parse_error = PixivParseError
 
@@ -17,13 +21,16 @@ class PixivSource(NovelSource):
 		self.client = client or PixivClient()
 	
 	def is_novel_link(self, link: str) -> bool:
-		return get_id(link, NOVEL.pattern) is not None
+		return get_id(normalize_link(link), NOVEL.pattern) is not None
 	
 	def is_series_link(self, link: str) -> bool:
-		return get_id(link, SERIES.pattern) is not None
+		return get_id(normalize_link(link), SERIES.pattern) is not None
 	
 	def is_author_link(self, link: str) -> bool:
-		return get_id(link, AUTHOR.pattern) is not None
+		return get_id(normalize_link(link), AUTHOR.pattern) is not None
+
+	def require_id(self, link: str, rule: IdRule) -> str:
+		return super().require_id(normalize_link(link), rule)
 	
 	def can_handle(self, link: str) -> bool:
 		return self.is_novel_link(link) or self.is_series_link(link) or self.is_author_link(link)

@@ -5,9 +5,10 @@ API_BASE = "https://api.linpx.ink"
 HEADERS = {"Referer": "https://linpx.ink/"}
 
 # linpx link
-NOVEL_PATTERN = r"(?:https?://)?(?:www\.)?(?:linpx|furrynovel)\.(?:ink|xyz)/(?:pn|pixiv/novel)/(\d+)"
-SERIES_PATTERN = r"(?:https?://)?(?:api\.)?(?:linpx|furrynovel)\.(?:ink|xyz)/pixiv/series/(\d+)"
-AUTHOR_PATTERN = r"(?:https?://)?(?:www\.)?(?:linpx\.ink)/(?:pu|pixiv/user)/(\d+)(?:/cache)?"
+LINPX_HOST = r"(?:https?://)?(?:www\.|api\.)?(?:linpx|furrynovel)\.(?:ink|xyz)"
+NOVEL_PATTERN = rf"{LINPX_HOST}/(?:pn|pixiv/novel)/(\d+)"
+SERIES_PATTERN = rf"{LINPX_HOST}/pixiv/series/(\d+)"
+AUTHOR_PATTERN = rf"{LINPX_HOST}/(?:pu|pixiv/user)/(\d+)(?:/cache)?"
 
 # 提取规则：pattern 负责抓 ID，label 用于解析失败的提示文案。
 NOVEL = IdRule(NOVEL_PATTERN, "小说")
