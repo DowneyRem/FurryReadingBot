@@ -174,6 +174,51 @@ def test_resolve_one_splits_only_on_slash() -> None:
 	assert vocab.resolve_one("R18,獸人") is None
 
 
+def test_species_alias_gets_person_suffix_variants() -> None:
+	"""species 别名自动扩展类人写法：熊 / 熊人 / 熊兽人 / 熊獸人 / 熊獣人 都解析成 Bear。"""
+	vocab = make_vocab(
+		{
+			"Bear": {
+				"group": "species",
+				"order": 30,
+				"parents": ["Furry"],
+				"aliases": ["熊"],
+			},
+			"Cat": {
+				"group": "species",
+				"order": 31,
+				"parents": ["Furry"],
+				"aliases": ["猫人"],
+			},
+			"Wolf": {
+				"group": "species",
+				"order": 32,
+				"parents": ["Furry"],
+				"aliases": ["狼"],
+			},
+			"WereWolf": {
+				"group": "species",
+				"order": 33,
+				"parents": ["Wolf"],
+				"aliases": ["狼人"],
+			},
+			"DevilKing": {"group": "job", "order": 40, "aliases": ["魔王"]},
+		}
+	)
+	for raw in ("熊", "熊人", "熊兽人", "熊獸人", "熊獣人"):
+		assert vocab.resolve_one(raw) == ["Bear"], raw
+		assert "Furry" in vocab.resolve("Bear"), raw
+	# 已经以「人」结尾的别名不再追加后缀
+	assert vocab.resolve_one("猫人") == ["Cat"]
+	assert vocab.resolve_one("猫人人") is None
+	assert vocab.resolve_one("猫人兽人") is None
+	# 显式别名优先于自动扩展：「狼人」是 WereWolf，不是 Wolf + 人
+	assert vocab.resolve_one("狼人") == ["WereWolf"]
+	# 只有 species 组自动扩展
+	assert vocab.resolve_one("魔王人") is None
+	assert vocab.resolve_one("魔王兽人") is None
+
+
 def test_slash_tags_split_directly_without_whole_priority() -> None:
 	"""按 / 直接拆分、片段独立匹配；不做整串优先。"""
 	vocab = make_vocab()
@@ -666,6 +711,7 @@ _COMMON_DEMOS: dict[str, list[str] | None] = {
 	"GAYFURRY": ["Gay", "Furry"],
 	"Ｒ１８": ["R18"],
 	"r-18": ["R18"],
+	"兽人": ["Furry"],
 	"獸人": ["Furry"],
 	"完全未知": None,
 }
@@ -677,6 +723,12 @@ PRODUCTION_DEMOS = {
 	"Gay Furry": ["Gay", "Furry"],
 	"兽化": ["Furry", "Transfur"],
 	"CBT": ["R18G", "CBT"],
+	# species 别名自动扩展类人写法（熊 → Bear；熊猫 → Panda）
+	"熊人": ["Furry", "Bear"],
+	"熊兽人": ["Furry", "Bear"],
+	"熊獸人": ["Furry", "Bear"],
+	"熊獣人": ["Furry", "Bear"],
+	"熊猫人": ["Furry", "Panda"],
 }
 EXAMPLE_DEMOS = {
 	**_COMMON_DEMOS,
