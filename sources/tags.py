@@ -5,6 +5,7 @@
 	- parts 内的标签按其自身规则继续解析：有 parents 就继续继承；
 	- 分类标签（有 parents）：默认输出自己 + parents 的传递闭包；
 	- 纯原子标签（无 parts、无 parents）：默认输出自己；
+- species 组别名的类人后缀（人 / 兽人 / 獸人 / 獣人）在索引阶段自动扩展，只用于匹配；
 	- print 是所有标签通用的自身输出开关：false 隐藏自身，true 强制输出自身；
 	  省略时按类型取默认值（parts 默认 false，其余默认 true）；
 	- parts 与 parents 互斥，且上级只能是原子标签；
@@ -48,6 +49,11 @@ RESERVED = {"meta"}
 MATCH_MODES = {"casefold"}
 SUPPORTED_SCHEMA = 2
 DEFAULT_ORDER = 10**6
+# species 组别名的类人后缀：熊 → 熊人 / 熊兽人 / 熊獸人 / 熊獣人，最终都解析成 Bear。
+# 只扩展匹配索引，不改 aliases、不影响输出；显式别名 / 规范名优先（如「狼人」仍归 WereWolf）。
+SPECIES_GROUP = "species"
+SPECIES_SUFFIXES = ("人", "兽人", "獸人", "獣人")
+PERSON_SUFFIX = "人"
 # 这些组的规范名惯例是全小写（#en #zh #txt），其余组建议 PascalCase
 LOWERCASE_GROUPS = {"format", "lang"}
 DEFAULT_PATH = Path(__file__).parent.parent.resolve() / "data" / "tags.toml"
@@ -193,14 +199,44 @@ class Vocabulary:
 				continue
 			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
 			for surface in [name, *aliases]:
-				key = normalize(surface)
-				if not key:
-					self._err(f"{name}: 空别名")
+				self._index_surface(name, surface)
+		self._build_species_suffix_index()
+
+	def _index_surface(self, name: str, surface: str) -> None:
+		"""登记一条来源写法；空写法 / 撞车按原有规则处理（撞车记 ERROR）。"""
+		key = normalize(surface)
+		if not key:
+			self._err(f"{name}: 空别名")
+			return
+		prev = self.alias_index.get(key)
+		if prev is not None and prev != name:
+			self._err(f"别名冲突 {surface!r}: {prev!r} 与 {name!r}")
+		self.alias_index[key] = name
+
+	def _build_species_suffix_index(self) -> None:
+		"""species 别名自动扩展「类人」写法：熊 → 熊人 / 熊兽人 / 熊獸人 / 熊獣人。
+
+		只处理 ``group = "species"`` 且写了 ``aliases`` 的标签；别名本身已经以
+		「人」结尾时不再追加（避免 ``狼人人`` 这种写法）。
+
+		生成的是**匹配键**，不写进 ``aliases``、不参与输出、不算别名冲突：
+		- 第二轮才登记，所以显式别名 / 规范名永远优先（「狼人」还是 WereWolf、
+		  「龙人」还是 AnthroDragon）；
+		- 键已存在就跳过，先出现的标签保留该写法；
+		- 这是精确匹配的扩展，不是子串匹配：``猫耳`` 仍然不会命中 Cat。
+		"""
+		for name, rec in self.tags.items():
+			if not isinstance(rec, dict) or rec.get("group") != SPECIES_GROUP:
+				continue
+			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
+			for alias in aliases:
+				surface = _surface(alias)
+				if not surface or surface.endswith(PERSON_SUFFIX):
 					continue
-				prev = self.alias_index.get(key)
-				if prev is not None and prev != name:
-					self._err(f"别名冲突 {surface!r}: {prev!r} 与 {name!r}")
-				self.alias_index[key] = name
+				for suffix in SPECIES_SUFFIXES:
+					key = normalize(surface + suffix)
+					if key and key not in self.alias_index:
+						self.alias_index[key] = name
 
 
 	def _build_group_rank(self) -> None:
