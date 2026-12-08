@@ -6,6 +6,7 @@
 # 原子标签（parents）：输出自己 + 上级的传递闭包。
 # parts 与 parents 互斥；print 控制任意标签自身是否输出（省略时 parts 默认 false，其余 true）。
 # 简繁/多语言写法一律写在 aliases，运行时不做互转。
+# species 组的别名会自动扩展 人 / 兽人 / 獸人 / 獣人 后缀用于匹配（见 docs/08），无需手写。
 
 [meta]
 schema = 2
