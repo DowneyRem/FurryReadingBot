@@ -36,6 +36,10 @@ AUTHOR_ID = "10809330"
 AUTHOR_URL = f"https://www.pixiv.net/users/{AUTHOR_ID}"
 LINPX_URL = f"https://linpx.ink/pixiv/user/{AUTHOR_ID}"
 
+AUTHOR_ID_2 = "20809331"
+AUTHOR_URL_2 = f"https://www.pixiv.net/users/{AUTHOR_ID_2}"
+LINPX_URL_2 = f"https://linpx.ink/pixiv/user/{AUTHOR_ID_2}"
+
 
 def run(coro):
 	return asyncio.run(coro)
@@ -53,17 +57,21 @@ class FakeUser:
 
 
 class FakeMessage:
-	def __init__(self) -> None:
+	def __init__(self, text: str = "") -> None:
 		self.replies: list[str] = []
+		self.text = text
+		self.reply_to_message = None
 
 	async def reply_text(self, text: str, **kwargs) -> None:
 		self.replies.append(text)
 
 
 class FakeUpdate:
-	def __init__(self) -> None:
+	def __init__(self, reply_text: str | None = None) -> None:
 		self.effective_user = FakeUser()
 		self.effective_message = FakeMessage()
+		if reply_text is not None:
+			self.effective_message.reply_to_message = FakeMessage(reply_text)
 
 
 class FakeContext:
@@ -89,6 +97,7 @@ def patch(
 		name: str = "某作者",
 		fetch_error: Exception | None = None,
 		takedown: TakedownResult | None = None,
+		takedown_by_author: dict[str, TakedownResult] | None = None,
 ) -> tuple[ListManager, list[tuple[str, object]], list[str]]:
 	"""接线：名单用临时目录，其余外部依赖（抓取 / 中转 / 下架 / 管理员）换假实现。"""
 	manager = ListManager(tmp_path)
@@ -105,8 +114,11 @@ def patch(
 		return True
 
 	async def fake_takedown(context, author_id):
-		takedowns.append(str(author_id))
-		return takedown if takedown is not None else TakedownResult(str(author_id))
+		key = str(author_id)
+		takedowns.append(key)
+		if takedown_by_author and key in takedown_by_author:
+			return takedown_by_author[key]
+		return takedown if takedown is not None else TakedownResult(key)
 
 	monkeypatch.setattr(author_module, "get_lists", lambda: manager)
 	monkeypatch.setattr(author_module, "fetch", fake_fetch)
@@ -429,3 +441,272 @@ def test_remove_black_blocked_when_takedown_fails(monkeypatch, tmp_path) -> None
 	assert "未解除拉黑" in reply
 	assert "1 条删除失败" in reply
 	assert "/blackremove" in reply
+
+
+def test_add_furry_batch_writes_all_and_posts_one_receipt_each(
+		monkeypatch, tmp_path) -> None:
+	"""批量加：每个作者各写一条名单、各发一条回执；重复 ID 只处理一次。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	update = FakeUpdate()
+
+	run(add_furry(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2, AUTHOR_ID)))
+
+	assert set(authors(tmp_path / "furry_authors.json")) == {
+		AUTHOR_ID, AUTHOR_ID_2}
+	assert manager.is_furryauthor(AUTHOR_ID)
+	assert manager.is_furryauthor(AUTHOR_ID_2)
+	assert len(sent) == 2
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+	assert f"#a{AUTHOR_ID_2}" in sent[1][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"✅ 已加入兽人作者名单：某作者（#a{AUTHOR_ID}）" in reply
+	assert f"✅ 已加入兽人作者名单：某作者（#a{AUTHOR_ID_2}）" in reply
+	assert "中转频道已留下回执（2 条）" in reply
+
+
+def test_add_furry_batch_skips_existing_without_receipt(
+		monkeypatch, tmp_path) -> None:
+	"""已在名单里的作者不重复写、不重复发中转回执。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	manager.add_furrylist(AUTHOR_ID, name="旧作者", note="兽人阅读")
+	update = FakeUpdate()
+
+	run(add_furry(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert authors(tmp_path / "furry_authors.json")[AUTHOR_ID]["note"] == "兽人阅读"
+	assert manager.is_furryauthor(AUTHOR_ID_2)
+	assert len(sent) == 1
+	assert f"#a{AUTHOR_ID_2}" in sent[0][0]
+	assert f"#a{AUTHOR_ID}" not in sent[0][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"已在兽人作者名单中，未重复写入：旧作者（#a{AUTHOR_ID}）" in reply
+	assert "中转频道已留下回执（1 条）" in reply
+
+
+def test_add_furry_batch_parses_compact_links(monkeypatch, tmp_path) -> None:
+	"""同一参数里的多个链接用逗号 / 顿号分隔也能全部识别。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	update = FakeUpdate()
+
+	run(add_furry(update, FakeContext(f"{AUTHOR_URL}，{LINPX_URL_2}")))
+
+	assert manager.is_furryauthor(AUTHOR_ID)
+	assert manager.is_furryauthor(AUTHOR_ID_2)
+	assert len(sent) == 2
+
+
+def test_add_furry_batch_reads_replied_message(monkeypatch, tmp_path) -> None:
+	"""命令本身不带参数时，扫描被回复消息里的多个作者链接。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	update = FakeUpdate(
+		reply_text=f"作者列表：\n{AUTHOR_URL}\n{LINPX_URL_2}")
+
+	run(add_furry(update, FakeContext()))
+
+	assert manager.is_furryauthor(AUTHOR_ID)
+	assert manager.is_furryauthor(AUTHOR_ID_2)
+	assert len(sent) == 2
+
+
+def test_add_furry_batch_only_skips_blacklisted_author(
+		monkeypatch, tmp_path) -> None:
+	"""批量里只有黑名单作者被拒绝，其余作者照常写入。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	manager.add_blacklist(AUTHOR_ID, name="黑名单作者", note="作者本人申请下架")
+	update = FakeUpdate()
+
+	run(add_furry(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert authors(tmp_path / "furry_authors.json") == {
+		AUTHOR_ID_2: {"name": "某作者", "note": FURRY_NOTE}}
+	assert len(sent) == 1
+	assert f"#a{AUTHOR_ID_2}" in sent[0][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"已在黑名单中，未写入：黑名单作者（#a{AUTHOR_ID}）" in reply
+	assert "黑名单优先于兽人作者名单" in reply
+
+
+def test_remove_furry_batch_removes_all_and_posts_one_receipt_each(
+		monkeypatch, tmp_path) -> None:
+	"""批量移除：每个作者各发一条回执（ID 与链接混用、重复 ID 只处理一次）。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	manager.add_furrylist(AUTHOR_ID, name="作者一", note="兽人阅读")
+	manager.add_furrylist(AUTHOR_ID_2, name="作者二", note="兽人阅读")
+	update = FakeUpdate()
+
+	run(remove_furry(
+		update, FakeContext(AUTHOR_ID, AUTHOR_URL_2, AUTHOR_ID)))
+
+	assert not manager.is_furryauthor(AUTHOR_ID)
+	assert not manager.is_furryauthor(AUTHOR_ID_2)
+	assert authors(tmp_path / "furry_authors.json") == {}
+	assert len(sent) == 2
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+	assert f"#a{AUTHOR_ID_2}" in sent[1][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"✅ 已移出兽人作者名单：作者一（#a{AUTHOR_ID}）" in reply
+	assert f"✅ 已移出兽人作者名单：作者二（#a{AUTHOR_ID_2}）" in reply
+
+
+def test_remove_furry_batch_skips_missing_without_receipt(
+		monkeypatch, tmp_path) -> None:
+	"""不在名单里的作者跳过、不发回执，其余作者照常移除。"""
+	manager, sent, _ = patch(monkeypatch, tmp_path)
+	manager.add_furrylist(AUTHOR_ID, name="作者一", note="兽人阅读")
+	update = FakeUpdate()
+
+	run(remove_furry(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert not manager.is_furryauthor(AUTHOR_ID)
+	assert len(sent) == 1
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"不在兽人作者名单中，跳过：{AUTHOR_ID_2}（#a{AUTHOR_ID_2}）" in reply
+
+
+def test_add_black_batch_writes_all_and_posts_one_receipt_each(
+		monkeypatch, tmp_path) -> None:
+	"""批量拉黑：每个作者各写名单、各下架历史分享、各发一条回执。"""
+	manager, sent, takedowns = patch(
+		monkeypatch, tmp_path,
+		takedown=TakedownResult(AUTHOR_ID, deleted=2))
+	manager.add_furrylist(AUTHOR_ID, name="作者一", note="兽人阅读")
+	manager.add_furrylist(AUTHOR_ID_2, name="作者二", note="兽人阅读")
+	update = FakeUpdate()
+
+	run(add_black(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2, AUTHOR_ID)))
+
+	assert authors(tmp_path / "furry_authors.json") == {}
+	black = authors(tmp_path / "black_authors.json")
+	assert black[AUTHOR_ID] == {"name": "某作者", "note": BLACK_NOTE}
+	assert black[AUTHOR_ID_2] == {"name": "某作者", "note": BLACK_NOTE}
+	# 重复 ID 只下架一次
+	assert takedowns == [AUTHOR_ID, AUTHOR_ID_2]
+
+	assert len(sent) == 2
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+	assert f"#a{AUTHOR_ID_2}" in sent[1][0]
+	assert all("🗑️ 已删除：2 条历史分享" in text for text, _ in sent)
+
+	reply = update.effective_message.replies[-1]
+	assert f"✅ 已加入黑名单：某作者（#a{AUTHOR_ID}）" in reply
+	assert f"✅ 已加入黑名单：某作者（#a{AUTHOR_ID_2}）" in reply
+	assert f"#a{AUTHOR_ID} 下架结果：" in reply
+	assert f"#a{AUTHOR_ID_2} 下架结果：" in reply
+
+
+def test_add_black_batch_skips_existing_without_takedown(
+		monkeypatch, tmp_path) -> None:
+	"""已在黑名单里的作者不重复下架、不重复发中转回执。"""
+	manager, sent, takedowns = patch(monkeypatch, tmp_path)
+	manager.add_blacklist(AUTHOR_ID, name="旧黑名单", note="作者本人申请下架")
+	update = FakeUpdate()
+
+	run(add_black(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert authors(tmp_path / "black_authors.json")[AUTHOR_ID]["note"] == "作者本人申请下架"
+	assert manager.is_blacklisted(AUTHOR_ID_2)
+	assert takedowns == [AUTHOR_ID_2]
+	assert len(sent) == 1
+	assert f"#a{AUTHOR_ID_2}" in sent[0][0]
+	assert f"#a{AUTHOR_ID}" not in sent[0][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"已在黑名单中，未重复写入：旧黑名单（#a{AUTHOR_ID}）" in reply
+
+
+def test_add_black_batch_failed_takedown_offers_retry_per_author(
+		monkeypatch, tmp_path) -> None:
+	"""批量下架失败时，每一条回执各自挂对应作者的「重试删除」按钮。"""
+	manager, sent, _ = patch(
+		monkeypatch, tmp_path,
+		takedown=TakedownResult(AUTHOR_ID, failed=1, errors=("boom",)))
+	update = FakeUpdate()
+
+	run(add_black(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert manager.is_blacklisted(AUTHOR_ID)
+	assert manager.is_blacklisted(AUTHOR_ID_2)
+	assert len(sent) == 2
+	assert sent[0][1].inline_keyboard[0][0].callback_data == f"rbt;{AUTHOR_ID}"
+	assert sent[1][1].inline_keyboard[0][0].callback_data == f"rbt;{AUTHOR_ID_2}"
+	assert "1 条删除失败" in update.effective_message.replies[-1]
+
+
+def test_remove_black_batch_unblacklists_all_and_posts_one_receipt_each(
+		monkeypatch, tmp_path) -> None:
+	"""批量解除：每个作者各发一条回执；ID 与链接混用、重复 ID 只处理一次。"""
+	manager, sent, takedowns = patch(
+		monkeypatch, tmp_path,
+		takedown=TakedownResult(AUTHOR_ID, deleted=2))
+	manager.add_blacklist(AUTHOR_ID, name="作者一", note="作者本人申请下架")
+	manager.add_blacklist(AUTHOR_ID_2, name="作者二", note="作者本人申请下架")
+	update = FakeUpdate()
+
+	run(remove_black(update, FakeContext(AUTHOR_ID, AUTHOR_URL_2, AUTHOR_ID)))
+
+	assert takedowns == [AUTHOR_ID, AUTHOR_ID_2]
+	assert not manager.is_blacklisted(AUTHOR_ID)
+	assert not manager.is_blacklisted(AUTHOR_ID_2)
+	assert authors(tmp_path / "black_authors.json") == {}
+
+	assert len(sent) == 2
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+	assert f"#a{AUTHOR_ID_2}" in sent[1][0]
+	assert all("🗑️ 已删除：2 条历史分享" in text for text, _ in sent)
+
+	reply = update.effective_message.replies[-1]
+	assert f"✅ 已解除拉黑：作者一（#a{AUTHOR_ID}）" in reply
+	assert f"✅ 已解除拉黑：作者二（#a{AUTHOR_ID_2}）" in reply
+	assert "历史分享不会恢复" in reply
+
+
+def test_remove_black_batch_blocks_only_failed_author(
+		monkeypatch, tmp_path) -> None:
+	"""批量解除里只有下架失败的作者保持拉黑，成功者照常解除并各发回执。"""
+	manager, sent, takedowns = patch(
+		monkeypatch, tmp_path,
+		takedown_by_author={
+			AUTHOR_ID: TakedownResult(AUTHOR_ID, deleted=2),
+			AUTHOR_ID_2: TakedownResult(AUTHOR_ID_2, failed=1, errors=("boom",)),
+		})
+	manager.add_blacklist(AUTHOR_ID, name="作者一", note="作者本人申请下架")
+	manager.add_blacklist(AUTHOR_ID_2, name="作者二", note="作者本人申请下架")
+	update = FakeUpdate()
+
+	run(remove_black(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert takedowns == [AUTHOR_ID, AUTHOR_ID_2]
+	assert not manager.is_blacklisted(AUTHOR_ID)
+	assert manager.is_blacklisted(AUTHOR_ID_2)
+	assert len(sent) == 1
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"✅ 已解除拉黑：作者一（#a{AUTHOR_ID}）" in reply
+	assert f"⚠️ 未解除拉黑：作者二（#a{AUTHOR_ID_2}）" in reply
+	assert "1 条删除失败" in reply
+	assert "/blackremove" in reply
+
+
+def test_remove_black_batch_skips_missing_without_takedown(
+		monkeypatch, tmp_path) -> None:
+	"""不在黑名单里的作者跳过、不碰历史分享，其余作者照常解除。"""
+	manager, sent, takedowns = patch(monkeypatch, tmp_path)
+	manager.add_blacklist(AUTHOR_ID, name="作者一", note="作者本人申请下架")
+	update = FakeUpdate()
+
+	run(remove_black(update, FakeContext(AUTHOR_ID, AUTHOR_ID_2)))
+
+	assert takedowns == [AUTHOR_ID]
+	assert not manager.is_blacklisted(AUTHOR_ID)
+	assert len(sent) == 1
+	assert f"#a{AUTHOR_ID}" in sent[0][0]
+
+	reply = update.effective_message.replies[-1]
+	assert f"不在黑名单中，跳过：{AUTHOR_ID_2}（#a{AUTHOR_ID_2}）" in reply
