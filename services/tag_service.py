@@ -36,6 +36,8 @@ def purge_known_unknown_tags(vocab: Vocabulary | None = None) -> int:
 
 	留档的键是 ``sources.tags.normalize()`` 后的写法；补完 ``aliases`` 后重启，
 	这些写法就会出现在 ``vocabulary.alias_index`` 里，不必再人工 ``forget``。
+	species 别名自动扩展出的「人 / 兽人 / 獸人 / 獣人」写法同样在 ``alias_index`` 里，
+	所以也会在启动时和普通别名一起销账。
 	词表不可用（缺失 / 损坏）时跳过清理，不影响启动。
 	"""
 	store = get_unknown_tags()

@@ -62,6 +62,34 @@ def test_install_tag_archive_purges_tags_known_to_vocabulary(
 	assert tag_service.unknown_tags() == {"仍然未知": 1}
 
 
+def test_install_tag_archive_purges_species_suffix_variants(
+	_isolated_store: UnknownTagStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""species 别名自动扩展的类人写法也算「已认识」，启动时一并销账。"""
+	variants = ["虎人", "虎兽人", "虎獸人", "虎獣人"]
+	_isolated_store.record([
+		*((normalize(text), text) for text in variants),
+		(normalize("食人"), "食人"),
+	])
+	assert set(tag_service.unknown_tags()) == {*variants, "食人"}
+
+	vocab = Vocabulary({
+		"meta": {"schema": 2, "match": "casefold"},
+		"Furry": {"group": "species", "order": 10},
+		"Tiger": {
+			"group": "species",
+			"order": 20,
+			"parents": ["Furry"],
+			"aliases": ["虎"],
+		},
+	})
+	monkeypatch.setattr(tag_service, "get_vocabulary", lambda: vocab)
+	tag_service.install_tag_archive()
+
+	# 自动扩展写法全部清掉；真正未知的「食人」保留
+	assert tag_service.unknown_tags() == {"食人": 1}
+
+
 def test_purge_known_unknown_tags_skips_when_vocabulary_unavailable(
 	_isolated_store: UnknownTagStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
