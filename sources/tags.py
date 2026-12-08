@@ -450,6 +450,58 @@ def canonicalize_tags(raws: Iterable[str] | None) -> list[str]:
 		return values
 
 
+# ---------- 兽人判定 ----------
+# 作品级「是不是兽人」只认规范标签 #Furry，**不看 group**：
+#   - Human / NonHuman / DemiHuman 虽然也属于 species 组，但不是兽人，不能误判；
+#   - Bear / Cat / Dragon 等兽人标签在词表里都挂了 parents（直接或间接）到 Furry，
+#     规范化后一定带 #Furry，所以命中它们同样算兽人。
+# 这条不变式由 test/test_tags.py 的 species 组守门用例锁住。
+def is_furry(
+	tags: Iterable[str] | None,
+	*,
+	vocab: Vocabulary | None = None,
+) -> bool:
+	"""规范化标签 → 是否兽人作品：判定标准只有 ``#Furry``。
+
+	入参应来自 `Novel/Series/Author.tags`（构造时已 `canonicalize_tags()`）或
+	`Vocabulary.resolve_all()` 的输出；未规范化的来源写法（如 ``兽人`` / ``熊``）
+	请先规范化，这里不再跑别名索引。
+
+	兽人标签「一定有 #furry」：即使只给 `Bear` / `Cat` 这类子类规范名，也会通过
+	父集闭包命中 `Furry`。`Human` / `NonHuman` / `DemiHuman` 的闭包不含 `Furry`，
+	因此不会被误判。
+
+	词表不可用时降级为「出现显式 ``#Furry`` 才算」，避免把标签全部当成兽人。
+	"""
+	if isinstance(tags, str):
+		# 单个标签误传字符串时不要逐字符遍历
+		tags = (tags,)
+	names = {
+		str(tag).strip().lstrip("#＃").strip()
+		for tag in (tags or ())
+		if isinstance(tag, str)
+	}
+	names.discard("")
+	if "Furry" in names:
+		return True
+	if not names:
+		return False
+	vocabulary = vocab
+	if vocabulary is None:
+		try:
+			vocabulary = get_vocabulary()
+		except Exception:
+			# 词表缺失 / TOML 写坏：canonicalize_tags() 会原样保留标签，
+			# 此时只认显式 #Furry，宁可转中转频道核对，也不放宽判定。
+			logger.debug("兽人判定时词表不可用，只认显式 #Furry", exc_info=True)
+			return False
+	return any(
+		"Furry" in vocabulary.resolve(name)
+		for name in names
+		if name in vocabulary.tags
+	)
+
+
 def _unique_surfaces(residual: Iterable[str]) -> dict[str, str]:
 	"""residual → {归一键: 原样写法}，保持首次出现顺序；空写法直接跳过。"""
 	surfaces: dict[str, str] = {}

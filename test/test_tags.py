@@ -21,6 +21,7 @@ from sources.tags import (
 	canonicalize_tags,
 	display_tags,
 	get_vocabulary,
+	is_furry,
 	load_vocabulary,
 	normalize,
 	set_unknown_recorder,
@@ -379,6 +380,90 @@ def test_canonicalize_tags_degrades_when_vocabulary_unavailable(
 	assert canonicalize_tags(["兽人", "原创"]) == ["兽人", "原创"]
 
 
+# ---------- 兽人判定 ----------
+def test_is_furry_requires_furry_tag() -> None:
+	"""判定只认 #Furry：Human / NonHuman / DemiHuman 同属 species 组但不算。"""
+	assert is_furry(["Furry", "R18"])
+	assert is_furry(["Furry", "Human"])  # 同时出现 #Furry 仍按兽人处理
+	assert not is_furry(["Human", "NonHuman", "DemiHuman"])
+	assert not is_furry(["Original", "R18"])
+	assert not is_furry(None)
+	assert not is_furry([])
+
+
+def test_is_furry_uses_parents_closure_for_species_subtags() -> None:
+	"""兽人子类规范输出一定带 #Furry：只给规范名也算兽人。"""
+	vocab = make_vocab(
+		{
+			"Human": {"group": "species", "order": 20},
+			"Bear": {"group": "species", "order": 30, "parents": ["Furry"]},
+		}
+	)
+	assert "Furry" in vocab.resolve("Bear")
+	assert is_furry(["Bear"], vocab=vocab)
+	assert not is_furry(["Human"], vocab=vocab)
+
+
+def test_is_furry_degrades_when_vocabulary_unavailable(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	"""词表不可用时只认显式 #Furry：不能把所有标签都当成兽人。"""
+
+	def boom() -> Vocabulary:
+		raise FileNotFoundError("data/tags.toml 不存在")
+
+	monkeypatch.setattr(tags_module, "get_vocabulary", boom)
+	assert is_furry(["Furry"])
+	assert not is_furry(["Bear"])
+
+
+def test_species_human_variants_are_not_furry() -> None:
+	"""Human / NonHuman / DemiHuman 的来源写法规范后都不带 #Furry。"""
+	vocab = make_vocab(
+		{
+			"Human": {
+				"group": "species",
+				"order": 20,
+				"aliases": ["人类", "人類", "人間"],
+			},
+			"NonHuman": {
+				"group": "species",
+				"order": 21,
+				"aliases": ["人外", "Non-human"],
+			},
+			"DemiHuman": {
+				"group": "species",
+				"order": 22,
+				"aliases": ["亞人", "亜人", "Demi-human"],
+			},
+		}
+	)
+	for raw in ("Human", "NonHuman", "DemiHuman", "人类", "人外", "亞人"):
+		names, rest = vocab.resolve_all([raw], record=False)
+		assert rest == [], raw
+		assert "Furry" not in names, (raw, names)
+		assert not is_furry(names, vocab=vocab), (raw, names)
+
+
+def test_species_furry_variants_are_furry() -> None:
+	"""Furry / 兽人 / 熊 规范后都带 #Furry。"""
+	vocab = make_vocab(
+		{
+			"Bear": {
+				"group": "species",
+				"order": 30,
+				"parents": ["Furry"],
+				"aliases": ["熊"],
+			},
+		}
+	)
+	for raw in ("Furry", "兽人", "熊"):
+		names, rest = vocab.resolve_all([raw], record=False)
+		assert rest == [], raw
+		assert "Furry" in names, (raw, names)
+		assert is_furry(names, vocab=vocab), (raw, names)
+
+
 def test_unknown_tags_are_not_auto_pruned(
 	_isolated_unknown_store: UnknownTagStore,
 ) -> None:
@@ -577,7 +662,6 @@ def test_lowercase_name_in_lang_group_is_fine() -> None:
 # ---------- 文档示例（对真词表跑一遍，防止文档与实现漂移） ----------
 _COMMON_DEMOS: dict[str, list[str] | None] = {
 	"ケモホモ": ["Gay", "Furry"],
-	"Gay Furry": ["Gay", "Furry"],
 	"gay/furry": ["Gay", "Furry"],
 	"GAYFURRY": ["Gay", "Furry"],
 	"Ｒ１８": ["R18"],
@@ -587,8 +671,10 @@ _COMMON_DEMOS: dict[str, list[str] | None] = {
 }
 # 生产词表：Transformation print=false；示例词表没有隐藏 Transformation
 # 生产词表的 CBT 只挂在 R18G 下，且 R18G 当前不继承 R18；示例词表的 CBT 还挂了 BDSM
+# 空格写法 `Gay Furry` 只在生产词表有别名；样例词表属于公开仓库，保持原样不改。
 PRODUCTION_DEMOS = {
 	**_COMMON_DEMOS,
+	"Gay Furry": ["Gay", "Furry"],
 	"兽化": ["Furry", "Transfur"],
 	"CBT": ["R18G", "CBT"],
 }
@@ -632,6 +718,32 @@ def test_shipped_vocabulary_has_no_errors(path: Path) -> None:
 	vocab = load_vocabulary(path)
 	assert vocab.errors == []
 	assert vocab.tags
+
+
+NON_FURRY_SPECIES = frozenset({"Human", "NonHuman", "DemiHuman"})
+
+
+def test_species_group_follows_furry_rule() -> None:
+	"""species 组守门（默认词表 data/tags.toml）：只有 Human/NonHuman/DemiHuman 不属于兽人，其余必须带 #Furry。
+
+	防止新增物种节点时漏挂 parents（作品是兽人却没有 #Furry），
+	也防止把 Human/NonHuman/DemiHuman 误判成兽人。
+	"""
+	path = DEFAULT_PATH
+	if not path.exists():
+		pytest.skip(f"词表不存在：{path}")
+	vocab = load_vocabulary(path)
+	species = [
+		name for name, rec in vocab.tags.items()
+		if isinstance(rec, dict) and rec.get("group") == "species"
+	]
+	assert species
+	for name in species:
+		resolved = vocab.resolve(name)
+		if name in NON_FURRY_SPECIES:
+			assert "Furry" not in resolved, f"{name} 不属于兽人，不能带 #Furry"
+		else:
+			assert "Furry" in resolved, f"{name} 是兽人标签，规范输出必须带 #Furry"
 
 
 def test_load_vocabulary_missing_file_raises(tmp_path: Path) -> None:
