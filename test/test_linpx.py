@@ -22,6 +22,7 @@ from sources.linpx.client import get_novel
 from sources.linpx.config import NOVEL, NOVEL_PATTERN
 from sources.linpx.errors import LinpxNetworkError, LinpxNotFoundError, LinpxParseError
 from sources.linpx.parse import json_to_novel
+from sources.pixiv import PixivSource
 from sources.utils import get_id
 
 
@@ -64,7 +65,8 @@ def test_can_handle() -> None:
 
 
 def test_resolve_source() -> None:
-	assert isinstance(resolve_source(SAMPLE_LINPX), LinpxSource)
+	"""LinpxSource 已不再注册；Linpx 链接归一后交给 PixivSource 解析。"""
+	assert isinstance(resolve_source(SAMPLE_LINPX), PixivSource)
 	assert resolve_source("https://example.com/novel/1") is None
 
 

@@ -15,9 +15,9 @@ import os
 import pytest
 
 from sources import fetch, resolve_source
-from sources.linpx import LinpxSource
 from sources.pixiv import PixivSource
 from sources.pixiv.errors import PixivNotFoundError, PixivParseError
+from sources.pixiv.links import normalize_link
 from sources.pixiv.parse import json_to_author, json_to_novel, json_to_series
 from utils.json import JsonDict
 
@@ -157,9 +157,24 @@ def test_registered_in_sources() -> None:
 	"""接入 bot：`resolve_source` 用注册表里的实例认出 Pixiv 三类链接。"""
 	for link in (NOVEL_LINK, SERIES_LINK, AUTHOR_LINK):
 		assert isinstance(resolve_source(link), PixivSource)
-	# 顺序不影响：Linpx 链接仍然归 Linpx
+	# Linpx 链接先归一成 Pixiv 原站链接，仍由 PixivSource 解析
 	linpx = f"https://linpx.ink/pixiv/novel/{NOVEL_ID}"
-	assert isinstance(resolve_source(linpx), LinpxSource)
+	assert isinstance(resolve_source(linpx), PixivSource)
+
+
+def test_normalize_linpx_links() -> None:
+	"""Linpx 小说 / 系列 / 作者链接都换成等价的 Pixiv 原站链接。"""
+	assert normalize_link(f"https://linpx.ink/pixiv/novel/{NOVEL_ID}") == NOVEL_LINK
+	assert normalize_link(f"https://linpx.ink/pn/{NOVEL_ID}") == NOVEL_LINK
+	assert normalize_link(f"https://api.linpx.ink/pixiv/novel/{NOVEL_ID}/cache") == NOVEL_LINK
+	assert normalize_link(f"https://furrynovel.ink/pixiv/novel/{NOVEL_ID}") == NOVEL_LINK
+	assert normalize_link(f"https://linpx.ink/pixiv/series/{SERIES_ID}") == SERIES_LINK
+	assert normalize_link(f"https://api.linpx.ink/pixiv/series/{SERIES_ID}") == SERIES_LINK
+	assert normalize_link(f"https://linpx.ink/pixiv/user/{AUTHOR_ID}/cache") == AUTHOR_LINK
+	assert normalize_link(f"https://furrynovel.xyz/pixiv/user/{AUTHOR_ID}") == AUTHOR_LINK
+	# 原站链接与不认识的链接原样返回
+	assert normalize_link(NOVEL_LINK) == NOVEL_LINK
+	assert normalize_link("https://example.com/novel/1") == "https://example.com/novel/1"
 
 
 def test_fetch_novel_accepts_link_and_id() -> None:
@@ -178,6 +193,27 @@ def test_fetch_novel_accepts_link_and_id() -> None:
 
 	# 打包系列 / 作者时是按纯数字 ID 拉章节的
 	assert run(src.fetch_novel(NOVEL_ID)).id == NOVEL_ID
+
+
+def test_fetch_accepts_linpx_links() -> None:
+	"""Linpx 小说 / 系列 / 作者链接归一后走同一套 Pixiv client。"""
+	src, client = _source()
+
+	novel = run(src.fetch_novel(f"https://linpx.ink/pixiv/novel/{NOVEL_ID}"))
+	series = run(src.fetch_series(f"https://linpx.ink/pixiv/series/{SERIES_ID}"))
+	author = run(src.fetch_author(f"https://linpx.ink/pixiv/user/{AUTHOR_ID}"))
+
+	assert novel.id == NOVEL_ID
+	assert series.id == SERIES_ID
+	assert author.id == AUTHOR_ID
+	assert client.calls == [
+		("novel", NOVEL_ID),
+		("series", SERIES_ID),
+		("titles", SERIES_ID),
+		("novel", "1001"),
+		("author", AUTHOR_ID),
+		("works", AUTHOR_ID),
+	]
 
 
 def test_fetch_novel_rejects_text_without_link() -> None:
