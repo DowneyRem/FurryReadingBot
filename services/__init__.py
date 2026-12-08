@@ -60,6 +60,7 @@ from services.tag_service import (
 	clear_unknown_tags,
 	forget_unknown_tags,
 	install_tag_archive,
+	purge_known_unknown_tags,
 	unknown_tags,
 )
 from services.takedown_service import (
@@ -124,6 +125,7 @@ __all__ = [
 	"clear_unknown_tags",
 	"forget_unknown_tags",
 	"install_tag_archive",
+	"purge_known_unknown_tags",
 	"unknown_tags",
 
 	"TakedownDelete",

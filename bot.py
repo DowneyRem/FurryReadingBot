@@ -129,7 +129,8 @@ def main() -> None:
 	if errors:
 		raise SystemExit("配置有误，请检查 .env：\n- " + "\n- ".join(errors))
 	clear_work_root()
-	# 标签接线：未识别写法 → data/unknown_tags.json（模型构造时自动留档）
+	# 标签接线：未识别写法 → data/unknown_tags.json（模型构造时自动留档）；
+	# 同时清掉词表已经认识的旧写法，补完 aliases 后无需人工销账
 	install_tag_archive()
 
 	app = build_app()

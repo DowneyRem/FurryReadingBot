@@ -22,6 +22,7 @@ errors 非空应阻断启动，warnings 打日志即可。改完词表跑
 新代码不需要再接线。未识别写法的留档**不在这里写盘**：
 
 	set_unknown_recorder(fn)  由 services 启动时装配（services/tag_service.install_tag_archive）
+	                          装配时还会清掉词表已认识的旧留档
 	                          fn 为空时只打 debug 日志，sources 不 import storage
 	canonicalize_tags()       入口规范化：不截断；词表缺失 / 出错时原样返回，不阻断抓取
 	display_tags()            展示：排序 + 截断 + 未识别写法原样带出（业务侧要限流时用）
