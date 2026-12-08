@@ -178,8 +178,6 @@ class Vocabulary:
 				target = self.tags.get(ref)
 				if isinstance(target, dict) and target.get("parts"):
 					self._err(f"{name}.parts: {ref!r} 也是复合标签；parts 不支持嵌套")
-			if parts and normalize("".join(parts)) != name.casefold():
-				self._warn(f"{name}: name 不是 parts 的直接拼接，确认它应为复合标签还是原子标签 + parents")
 			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
 			if len({normalize(alias) for alias in aliases}) != len(aliases):
 				self._warn(f"{name}: aliases 内部有重复（已忽略，不影响结果）")

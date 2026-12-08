@@ -559,11 +559,6 @@ def test_bad_match_is_error() -> None:
 
 
 # ---------- 校验：WARN ----------
-def test_name_mismatch_with_parts_warns() -> None:
-	vocab = make_vocab({"Odd": {"group": "act", "order": 80, "parts": ["Gay", "Furry"]}})
-	assert any("不是 parts 的直接拼接" in warning for warning in vocab.warnings)
-
-
 def test_alias_equal_to_name_warns() -> None:
 	vocab = make_vocab({"Dup": {"group": "act", "order": 80, "aliases": ["Dup"]}})
 	assert any("不必把规范名自己写进" in warning for warning in vocab.warnings)
