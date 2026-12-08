@@ -6,7 +6,8 @@ Telegram 相关部分留在 handlers：
   - handler 只负责解析 callback、渲染状态文案。
 
 分流规则：
-  - 标签命中 `Furry`（下载时写进缓存，见 `FURRY_TAG`）→ 正式频道（`channels()`，按评分决定范围）；
+  - 规范化标签命中 `Furry`（下载时写进缓存，判定见 `sources.tags.is_furry`）
+    → 正式频道（`channels()`，按评分决定范围）；
   - 标签信息不足 → `TRANSIT_CHANNEL` 中转频道，等管理员人工核验。
 """
 
@@ -27,6 +28,7 @@ from config import (
 	TRANSIT_CHANNEL,
 )
 from policy.author import AuthorPolicy
+from sources.tags import is_furry
 from storage.file_cache import FileCacheStore, get_file_cache
 from storage.share_records import ShareRecordStore, get_share_records
 from utils.json import JsonDict
@@ -43,10 +45,9 @@ ShareStatus = Literal[
 # 未确认兽人小说时挂在频道 caption 顶部：中转频道管理员据此判断要不要放行
 TRANSIT_NOTICE = "⚠️ 待核验：标签未命中 #Furry，先转中转频道，确认后再发正式频道"
 
-# 作品级兽人判定只认这一个规范标签：`Novel/Series/Author.__post_init__` 已经用
-# `canonicalize_tags()` 把「兽人」「ケモノ」「Bear」等写法归一（species 子类的
-# parents 闭包也会带上 Furry），所以这里直接看值即可，不再重复跑词表。
-FURRY_TAG = "Furry"
+# 作品级判定统一走 `sources.tags.is_furry()`：只认规范标签 #Furry，不按 group 判断。
+# Human / NonHuman / DemiHuman 同属 species 组但不是兽人，不会命中；
+# Bear / Cat / Dragon 等子类通过词表 parents 闭包带上 Furry，同样命中。
 
 
 @dataclass(frozen=True)
@@ -276,7 +277,7 @@ class ShareService:
 		tags = tuple(cached.tags or ())
 
 		# 作品级判定：命中 Furry 才发正式频道，其余转中转频道人工核验
-		transit = FURRY_TAG not in tags
+		transit = not is_furry(tags)
 		if transit:
 			channels = self.transit_channels()
 			send_targets = channels

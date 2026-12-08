@@ -13,8 +13,10 @@ import asyncio
 import pytest
 
 import services.share_service as share_service_module
+import sources.tags as tags_module
 from policy.author import AuthorPolicy
 from services.share_service import ShareRequest, ShareService
+from sources.tags import Vocabulary
 from storage.file_cache import FileCacheStore
 from storage.share_records import ShareRecordStore
 
@@ -519,6 +521,47 @@ def test_non_furry_tag_goes_to_transit(monkeypatch, tmp_path) -> None:
 	assert "来自 Alice 的分享" in seen[0].caption
 	# 中转也要记录 message_id：下架时能一并清掉
 	assert records.by_author("456")[0].message_id == 903
+
+
+def test_species_only_tags_go_to_transit(monkeypatch, tmp_path) -> None:
+	"""Human / NonHuman / DemiHuman 同属 species 组，但不是兽人，不能误判。"""
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service, _cache, _records = make_service(
+		tmp_path,
+		channels=("channel",),
+		tags=("Human", "NonHuman", "DemiHuman"),
+	)
+	seen: list = []
+
+	result = run(service.share(request(), upload=uploader(seen=seen)))
+
+	assert result.status == "shared"
+	assert result.transit is True
+	assert result.channels == ("@transit",)
+	assert share_service_module.TRANSIT_NOTICE in seen[0].caption
+
+
+def test_furry_subtag_still_routes_to_official_channel(monkeypatch, tmp_path) -> None:
+	"""兽人子类规范输出一定带 #Furry：只缓存 Bear 也按兽人处理。"""
+	vocab = Vocabulary(
+		{
+			"meta": {"schema": 2, "match": "casefold"},
+			"Furry": {"group": "species", "order": 10},
+			"Bear": {"group": "species", "order": 20, "parents": ["Furry"]},
+		}
+	)
+	monkeypatch.setattr(tags_module, "get_vocabulary", lambda: vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service, _cache, _records = make_service(
+		tmp_path, tags=("Bear",), score=7)
+	seen: list = []
+
+	result = run(service.share(request(), upload=uploader(seen=seen)))
+
+	assert result.status == "shared"
+	assert result.transit is False
+	assert result.channels == ("channel",)
+	assert share_service_module.TRANSIT_NOTICE not in seen[0].caption
 
 
 def test_transit_missing_returns_no_channel(monkeypatch, tmp_path) -> None:
