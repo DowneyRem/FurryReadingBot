@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import re
 
-from telegram import Update
+from telegram import Message, Update, User
 from telegram.ext import ContextTypes
 
 from handlers.callbacks.apply import apply_furry
@@ -156,14 +156,19 @@ def _author_links(args, reply_text: str = "") -> list[str]:
 	return links
 
 
+def _first_author_link(context: ContextTypes.DEFAULT_TYPE) -> str:
+	"""取命令的第一个参数并归一化成作者主页链接；没有参数返回空串。"""
+	args = context.args or []
+	return _author_link(args[0]) if args else ""
+
+
 async def black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	"""/black：带作者 ID / 主页链接时给出下架确认键盘，否则回用法提示。"""
 	message = update.effective_message
 	if message is None:
 		return
 
-	args = context.args or []
-	link = _author_link(args[0]) if args else ""
+	link = _first_author_link(context)
 	if not link:
 		await message.reply_text(BLACK_USAGE, disable_web_page_preview=True)
 		return
@@ -181,8 +186,7 @@ async def furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	if message is None:
 		return
 
-	args = context.args or []
-	link = _author_link(args[0]) if args else ""
+	link = _first_author_link(context)
 	if not link:
 		await message.reply_text(FURRY_USAGE, disable_web_page_preview=True)
 		return
@@ -219,6 +223,29 @@ async def _ensure_admin(
 	return False
 
 
+async def _admin_links(
+		update: Update,
+		context: ContextTypes.DEFAULT_TYPE,
+		*,
+		command: str,
+		usage: str) -> tuple[Message, User, list[str]] | None:
+	"""管理命令的公共前置：校验管理员 → 取消息 / 操作人 → 解析作者列表。
+
+	返回 None 表示已经回复过拒绝或用法提示，调用方直接返回即可。
+	"""
+	if not await _ensure_admin(update, context, command):
+		return None
+	message = update.effective_message
+	user = update.effective_user
+	if message is None or user is None:
+		return None
+	links = _author_links(context.args, _reply_text(message))
+	if not links:
+		await message.reply_text(usage)
+		return None
+	return message, user, links
+
+
 async def _author_name(link: str) -> str:
 	"""抓一次作者名；失败只记日志（写名单不依赖网络，名单允许只记 ID）。"""
 	try:
@@ -229,22 +256,39 @@ async def _author_name(link: str) -> str:
 		return ""
 
 
+def _list_name(store, author_id: str) -> str:
+	"""名单里没记名字时回落到作者 ID，回复 / 回执文案统一走这里。"""
+	return store.get_name(author_id) or author_id
+
+
+def _append_missing_names(lines: list[str], entries: list[tuple]) -> None:
+	"""汇总没抓到名字的作者：名单照常写入，只是暂时只记了 ID。"""
+	missing = [author_id for author_id, name, *_ in entries if not name]
+	if not missing:
+		return
+	lines.append(
+		"⚠️ 没抓到作者名，名单里暂时只记了 ID："
+		+ "、".join(f"#a{author_id}" for author_id in missing))
+
+
+def _append_receipt_failure(lines: list[str], failed: int) -> None:
+	"""中转回执发送失败时的统一提示；failed 为 0 时不占篇幅。"""
+	if failed:
+		lines.append(
+			f"⚠️ 中转频道回执发送失败 {failed} 条，请检查 TRANSIT_CHANNEL")
+
+
 async def add_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	"""/furryadd：管理员直接把作者写进兽人作者名单，回执留在中转频道。
 
 	支持批量：每个作者单独写名单、单独发一条中转回执；已在名单里的作者跳过，
 	不重复发回执。
 	"""
-	if not await _ensure_admin(update, context, "/furryadd"):
+	parsed = await _admin_links(
+		update, context, command="/furryadd", usage=ADD_FURRY_USAGE)
+	if parsed is None:
 		return
-	message = update.effective_message
-	user = update.effective_user
-	if message is None or user is None:
-		return
-	links = _author_links(context.args, _reply_text(message))
-	if not links:
-		await message.reply_text(ADD_FURRY_USAGE)
-		return
+	message, user, links = parsed
 
 	# 不做任何前置要求：不写申请记录、不占冷却，直接写名单
 	lists = get_lists()
@@ -257,11 +301,11 @@ async def add_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		author_id = get_id(link)
 		if lists.is_blacklisted(author_id):
 			blacklisted.append(
-				(author_id, lists.blacklist.get_name(author_id) or author_id))
+				(author_id, _list_name(lists.blacklist, author_id)))
 			continue
 		if lists.is_furryauthor(author_id):
 			existing.append(
-				(author_id, lists.furrylist.get_name(author_id) or author_id))
+				(author_id, _list_name(lists.furrylist, author_id)))
 			continue
 
 		# 只给真正要写入的作者抓名字：批量时省掉已存在作者的请求
@@ -291,16 +335,10 @@ async def add_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 			for author_id, name in blacklisted
 		]
 		lines.append("黑名单优先于兽人作者名单：如需放行，请先把作者移出黑名单")
-	missing_names = [author_id for author_id, name in added if not name]
-	if missing_names:
-		lines.append(
-			"⚠️ 没抓到作者名，名单里暂时只记了 ID："
-			+ "、".join(f"#a{author_id}" for author_id in missing_names))
+	_append_missing_names(lines, added)
 	if added and not receipt_failed:
 		lines.append(f"中转频道已留下回执（{len(added)} 条）")
-	elif receipt_failed:
-		lines.append(
-			f"⚠️ 中转频道回执发送失败 {receipt_failed} 条，请检查 TRANSIT_CHANNEL")
+	_append_receipt_failure(lines, receipt_failed)
 	await message.reply_text("\n".join(lines))
 
 
@@ -310,16 +348,11 @@ async def add_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	支持批量：每个作者单独写名单、单独发一条中转回执；已在黑名单里的作者跳过，
 	不重复发回执。
 	"""
-	if not await _ensure_admin(update, context, "/blackadd"):
+	parsed = await _admin_links(
+		update, context, command="/blackadd", usage=ADD_BLACK_USAGE)
+	if parsed is None:
 		return
-	message = update.effective_message
-	user = update.effective_user
-	if message is None or user is None:
-		return
-	links = _author_links(context.args, _reply_text(message))
-	if not links:
-		await message.reply_text(ADD_BLACK_USAGE)
-		return
+	message, user, links = parsed
 
 	lists = get_lists()
 	added: list[tuple[str, str, str]] = []
@@ -330,7 +363,7 @@ async def add_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		author_id = get_id(link)
 		if lists.is_blacklisted(author_id):
 			existing.append(
-				(author_id, lists.blacklist.get_name(author_id) or author_id))
+				(author_id, _list_name(lists.blacklist, author_id)))
 			continue
 
 		name = await _author_name(link)
@@ -359,11 +392,7 @@ async def add_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		f"ℹ️ 已在黑名单中，未重复写入：{name}（#a{author_id}）"
 		for author_id, name in existing
 	]
-	missing_names = [author_id for author_id, name, _ in added if not name]
-	if missing_names:
-		lines.append(
-			"⚠️ 没抓到作者名，名单里暂时只记了 ID："
-			+ "、".join(f"#a{author_id}" for author_id in missing_names))
+	_append_missing_names(lines, added)
 	if len(added) == 1:
 		if added[0][2]:
 			lines.append(added[0][2])
@@ -372,9 +401,7 @@ async def add_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 			if notice:
 				lines.append(f"#a{author_id} 下架结果：")
 				lines.append(notice)
-	if receipt_failed:
-		lines.append(
-			f"⚠️ 中转频道回执发送失败 {receipt_failed} 条，请检查 TRANSIT_CHANNEL")
+	_append_receipt_failure(lines, receipt_failed)
 	await message.reply_text("\n".join(lines))
 
 
@@ -402,16 +429,11 @@ async def remove_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 	支持批量：每个作者单独写名单、单独发一条中转回执；不在名单里的作者跳过，
 	不发回执。
 	"""
-	if not await _ensure_admin(update, context, "/furryremove"):
+	parsed = await _admin_links(
+		update, context, command="/furryremove", usage=FURRY_REMOVE_USAGE)
+	if parsed is None:
 		return
-	message = update.effective_message
-	user = update.effective_user
-	if message is None or user is None:
-		return
-	links = _author_links(context.args, _reply_text(message))
-	if not links:
-		await message.reply_text(FURRY_REMOVE_USAGE)
-		return
+	message, user, links = parsed
 
 	lists = get_lists()
 	removed: list[tuple[str, str]] = []
@@ -423,10 +445,10 @@ async def remove_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 		author_id = get_id(link)
 		if not lists.is_furryauthor(author_id):
 			missing.append(
-				(author_id, lists.furrylist.get_name(author_id) or author_id))
+				(author_id, _list_name(lists.furrylist, author_id)))
 			continue
 
-		name = lists.furrylist.get_name(author_id) or author_id
+		name = _list_name(lists.furrylist, author_id)
 		lists.remove_furrylist(author_id)
 		removed.append((author_id, name))
 		if lists.is_blacklisted(author_id):
@@ -449,8 +471,7 @@ async def remove_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 			f"其中 {still_blacklisted} 位仍在黑名单中，依然不能下载 / 分享")
 	if len(removed) > still_blacklisted:
 		lines.append("移出的作者不再允许下载与分享；用户可重新申请收录")
-	if receipt_failed:
-		lines.append("⚠️ 中转频道回执发送失败，请检查 TRANSIT_CHANNEL")
+	_append_receipt_failure(lines, receipt_failed)
 	await message.reply_text("\n".join(lines))
 
 
@@ -460,16 +481,11 @@ async def remove_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 	支持批量：每个作者单独处理、单独发一条中转回执；不在黑名单里的作者跳过，
 	删除失败的那个作者保持拉黑。
 	"""
-	if not await _ensure_admin(update, context, "/blackremove"):
+	parsed = await _admin_links(
+		update, context, command="/blackremove", usage=BLACK_REMOVE_USAGE)
+	if parsed is None:
 		return
-	message = update.effective_message
-	user = update.effective_user
-	if message is None or user is None:
-		return
-	links = _author_links(context.args, _reply_text(message))
-	if not links:
-		await message.reply_text(BLACK_REMOVE_USAGE)
-		return
+	message, user, links = parsed
 
 	lists = get_lists()
 	removed: list[tuple[str, str]] = []
@@ -481,10 +497,10 @@ async def remove_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 		author_id = get_id(link)
 		if not lists.is_blacklisted(author_id):
 			missing.append(
-				(author_id, lists.blacklist.get_name(author_id) or author_id))
+				(author_id, _list_name(lists.blacklist, author_id)))
 			continue
 
-		name = lists.blacklist.get_name(author_id) or author_id
+		name = _list_name(lists.blacklist, author_id)
 		# 先处理完待重试的下架：还有删不掉的记录就不解除拉黑，
 		# 否则解除后「🔁 重试删除」会因作者已不在黑名单而拒绝执行
 		takedown = await takedown_history(context, author_id)
@@ -519,7 +535,5 @@ async def remove_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 	if blocked:
 		lines.append(
 			"请先在中转频道点「🔁 重试删除」，或稍后重新执行 /blackremove")
-	if receipt_failed:
-		lines.append(
-			f"⚠️ 中转频道回执发送失败 {receipt_failed} 条，请检查 TRANSIT_CHANNEL")
+	_append_receipt_failure(lines, receipt_failed)
 	await message.reply_text("\n".join(lines))
