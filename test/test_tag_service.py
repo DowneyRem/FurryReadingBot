@@ -1,7 +1,8 @@
 """services/tag_service：留档装配 + 运营读写。
 
 装配一次（`install_tag_archive()`）之后，模型构造时的未识别写法就会被记账；
-运营补完 aliases 后可用 `forget_unknown_tags()` 按条销账。
+运营补完 aliases 后可用 `forget_unknown_tags()` 按条销账，或直接重启让
+`purge_known_unknown_tags()` 自动清掉词表已认识的旧写法。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import pytest
 
 import services.tag_service as tag_service
 import sources.tags as tags_module
-from sources.tags import canonicalize_tags, normalize
+from sources.tags import Vocabulary, canonicalize_tags, normalize
 from storage.unknown_tags import UnknownTagStore
 
 
@@ -33,6 +34,45 @@ def _isolated_store(
 
 def test_install_tag_archive_wires_recorder(_isolated_store: UnknownTagStore) -> None:
 	canonicalize_tags(["未知A"])
+	assert tag_service.unknown_tags() == {"未知A": 1}
+
+
+def _vocab_with_alias(alias: str) -> Vocabulary:
+	"""最小词表：只把一个写法认成 Furry。"""
+	return Vocabulary({
+		"meta": {"schema": 2, "match": "casefold"},
+		"Furry": {"group": "species", "order": 10, "aliases": [alias]},
+	})
+
+
+def test_install_tag_archive_purges_tags_known_to_vocabulary(
+	_isolated_store: UnknownTagStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""每次启动装配时销账：补完 aliases 的旧写法自动消失。"""
+	_isolated_store.record([
+		(normalize("旧别名"), "旧别名"),
+		(normalize("仍然未知"), "仍然未知"),
+	])
+	assert set(tag_service.unknown_tags()) == {"旧别名", "仍然未知"}
+
+	monkeypatch.setattr(
+		tag_service, "get_vocabulary", lambda: _vocab_with_alias("旧别名"))
+	tag_service.install_tag_archive()
+
+	assert tag_service.unknown_tags() == {"仍然未知": 1}
+
+
+def test_purge_known_unknown_tags_skips_when_vocabulary_unavailable(
+	_isolated_store: UnknownTagStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""词表缺失 / 损坏不能连累留档表：跳过清理，启动照常。"""
+	canonicalize_tags(["未知A"])
+
+	def boom() -> Vocabulary:
+		raise FileNotFoundError("data/tags.toml 不存在")
+
+	monkeypatch.setattr(tag_service, "get_vocabulary", boom)
+	assert tag_service.purge_known_unknown_tags() == 0
 	assert tag_service.unknown_tags() == {"未知A": 1}
 
 
