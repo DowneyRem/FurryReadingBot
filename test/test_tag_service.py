@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -91,16 +92,84 @@ def test_install_tag_archive_purges_species_suffix_variants(
 
 
 def test_purge_known_unknown_tags_skips_when_vocabulary_unavailable(
-	_isolated_store: UnknownTagStore, monkeypatch: pytest.MonkeyPatch
+	_isolated_store: UnknownTagStore,
+	monkeypatch: pytest.MonkeyPatch,
+	caplog: pytest.LogCaptureFixture,
 ) -> None:
-	"""词表缺失 / 损坏不能连累留档表：跳过清理，启动照常。"""
+	"""词表缺失 / 损坏不能连累留档表：跳过清理，启动照常；日志要带原因。"""
+	canonicalize_tags(["未知A"])
+
+	def boom() -> Vocabulary:
+		raise tags_module.VocabularyLoadError("第 1093 行：[Incest] 重复声明")
+
+	monkeypatch.setattr(tag_service, "get_vocabulary", boom)
+	with caplog.at_level(logging.ERROR, logger="services.tag_service"):
+		assert tag_service.purge_known_unknown_tags() == 0
+	assert "第 1093 行：[Incest]" in caplog.text
+	assert tag_service.unknown_tags() == {"未知A": 1}
+
+
+def test_check_vocabulary_exits_on_invalid_vocabulary() -> None:
+	"""启动自检：词表有 ERROR（如引用不存在的标签）直接退出并列出原因。"""
+	vocab = Vocabulary({
+		"meta": {"schema": 2, "match": "casefold"},
+		"Bad": {"group": "act", "parents": ["不存在"]},
+	})
+	with pytest.raises(SystemExit) as excinfo:
+		tag_service.check_vocabulary(vocab)
+	message = str(excinfo.value)
+	assert "标签词表有误" in message
+	assert "未定义的标签" in message
+
+
+def test_check_vocabulary_exits_with_load_error(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	"""启动自检：TOML 解析失败时 SystemExit 要带文件与定位信息。"""
+	def boom() -> Vocabulary:
+		raise tags_module.VocabularyLoadError(
+			"标签词表 data/tags.toml 解析失败（第 1093 行，第 8 列）："
+			"Cannot declare ('Incest',) twice"
+		)
+
+	monkeypatch.setattr(tag_service, "get_vocabulary", boom)
+	with pytest.raises(SystemExit) as excinfo:
+		tag_service.check_vocabulary()
+	message = str(excinfo.value)
+	assert "标签词表不可用" in message
+	assert "第 1093 行" in message
+	assert "Incest" in message
+
+
+def test_check_vocabulary_tolerates_missing_file(
+	monkeypatch: pytest.MonkeyPatch,
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	"""词表不存在 ≠ 词表写坏：只 warning，不阻断最小启动。"""
+	def boom() -> Vocabulary:
+		raise FileNotFoundError("data/tags.toml 不存在")
+
+	monkeypatch.setattr(tag_service, "get_vocabulary", boom)
+	with caplog.at_level(logging.WARNING, logger="services.tag_service"):
+		assert tag_service.check_vocabulary() is None
+	assert "标签词表不存在" in caplog.text
+
+
+def test_purge_known_unknown_tags_warns_when_vocabulary_missing(
+	_isolated_store: UnknownTagStore,
+	monkeypatch: pytest.MonkeyPatch,
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	"""缺失词表跳过清理只打 warning（不是 ERROR），留档原样保留。"""
 	canonicalize_tags(["未知A"])
 
 	def boom() -> Vocabulary:
 		raise FileNotFoundError("data/tags.toml 不存在")
 
 	monkeypatch.setattr(tag_service, "get_vocabulary", boom)
-	assert tag_service.purge_known_unknown_tags() == 0
+	with caplog.at_level(logging.WARNING, logger="services.tag_service"):
+		assert tag_service.purge_known_unknown_tags() == 0
+	assert "标签词表不存在" in caplog.text
 	assert tag_service.unknown_tags() == {"未知A": 1}
 
 

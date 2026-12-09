@@ -21,7 +21,7 @@ from handlers.telegram import check_transit_rights, error_handler, setup_bot_com
 from config import *
 from infra.http import close_http
 from services.packaging import clear_work_root
-from services.tag_service import install_tag_archive
+from services.tag_service import check_vocabulary, install_tag_archive
 
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -134,6 +134,9 @@ def main() -> None:
 	if errors:= config_errors():
 		raise SystemExit("配置有误，请检查 .env：\n- " + "\n- ".join(errors))
 	clear_work_root()
+	# 标签词表自检：TOML 写坏 / 表头重复 / 别名撞车时直接退出并给出定位信息，
+	# 避免带着坏词表跑（标签会静默退化成原始写法）
+	check_vocabulary()
 	# 标签接线：未识别写法 → data/unknown_tags.json（模型构造时自动留档）；
 	# 同时清掉词表已经认识的旧写法，补完 aliases 后无需人工销账
 	install_tag_archive()

@@ -20,6 +20,32 @@ from storage.unknown_tags import get_unknown_tags
 logger = logging.getLogger(__name__)
 
 
+def check_vocabulary(vocab: Vocabulary | None = None) -> Vocabulary | None:
+	"""启动自检：词表写坏 / 有 ERROR 时直接 ``SystemExit``。
+
+	TOML 语法错误（如 ``[Incest]`` 写了两遍）、表头重复、编码不对、别名撞车
+	都在这里变成一条明确的启动失败，而不是让 `canonicalize_tags()` 静默降级成
+	「保留原始写法」——那样标签会悄悄不生效，日志里只剩一条 warning。
+
+	文件不存在是例外：它等价于「标签功能未启用」，只打 warning 并返回 ``None``，
+	保持文档约定的最小启动（只填 `BOT_TOKEN` + `TEST_CHANNEL` 也能跑）。
+	"""
+	try:
+		vocabulary = vocab if vocab is not None else get_vocabulary()
+	except FileNotFoundError as exc:
+		logger.warning("标签词表不存在，标签将原样保留：%s", exc)
+		return None
+	except Exception as exc:
+		message = f"标签词表不可用，请修正后重启：\n{exc}"
+		logger.error(message)
+		raise SystemExit(message) from exc
+	if vocabulary.errors:
+		message = "标签词表有误，请修正后重启：\n- " + "\n- ".join(vocabulary.errors)
+		logger.error(message)
+		raise SystemExit(message)
+	return vocabulary
+
+
 def install_tag_archive() -> None:
 	"""把未识别写法的留档接到 data/unknown_tags.json（进程启动调用一次）。
 
@@ -46,8 +72,14 @@ def purge_known_unknown_tags(vocab: Vocabulary | None = None) -> int:
 		return 0
 	try:
 		vocabulary = vocab if vocab is not None else get_vocabulary()
-	except Exception:
-		logger.warning("标签词表不可用，跳过未识别标签清理", exc_info=True)
+	except FileNotFoundError as exc:
+		logger.warning("标签词表不存在，跳过未识别标签清理：%s", exc)
+		return 0
+	except Exception as exc:
+		# 启动流程应先调 check_vocabulary()；走到这里说明是运行期降级。
+		# 日志带上具体原因（如重复表头 + 行号），不要只丢一个 traceback。
+		logger.error("标签词表不可用，跳过未识别标签清理：%s", exc)
+		logger.debug("标签词表加载失败详情", exc_info=True)
 		return 0
 	known = [
 		str(item.get("text") or "")
