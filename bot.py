@@ -4,13 +4,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from telegram import (
-	BotCommand,
-	BotCommandScopeAllPrivateChats,
-	BotCommandScopeAllGroupChats,
-	LinkPreviewOptions,
-	MenuButtonCommands,
-)
+from telegram import LinkPreviewOptions
 from telegram.constants import ParseMode
 from telegram.ext import (
 	Application,
@@ -23,7 +17,7 @@ from telegram.ext import (
 )
 
 from handlers import *
-from handlers.telegram import check_transit_rights, error_handler
+from handlers.telegram import check_transit_rights, error_handler, setup_bot_commands
 from config import *
 from infra.http import close_http
 from services.packaging import clear_work_root
@@ -64,39 +58,8 @@ def setup_logging() -> None:
 
 
 async def post_init(application: Application) -> None:
-	"""启动时分别设置私聊与群聊命令菜单 + 检查中转频道权限。"""
-	# 1. 私聊菜单（面向普通用户）
-	private_commands = [
-		BotCommand("start", "开始使用"),
-		BotCommand("help", "查看命令"),
-		BotCommand("sponsor", "众筹以及开源地址"),
-		BotCommand("down", "下载分享指定小说"),
-		BotCommand("furry", "申请收录兽人作者"),
-		BotCommand("black", "作者本人申请下架"),
-	]
-	
-	# 2. 群聊菜单（面向群内成员/管理，按需增减）
-	group_commands = [
-		BotCommand("help", "查看帮助"),
-		BotCommand("down", "下载分享指定小说"),
-		BotCommand("sponsor", "众筹以及开源地址"),
-	]
-	
-	# noinspection PyUnresolvedReferences
-	bot: Bot = application.bot
-	# 清掉可能干扰的中英文语言覆盖
-	await bot.delete_my_commands(language_code="zh")
-	await bot.delete_my_commands(language_code="en")
-	
-	# 分别设置私聊和群聊的专属菜单，默认作用域兜底（可选，通常放公开命令）
-	await bot.set_my_commands(private_commands)
-	await bot.set_my_commands(private_commands, scope=BotCommandScopeAllPrivateChats())
-	await bot.set_my_commands(group_commands, scope=BotCommandScopeAllGroupChats())
-	# 私聊左下角菜单按钮保持为命令模式
-	await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-	logger.info("已分别设置私聊与群聊命令菜单")
-	
-	# 原来的中转频道权限自检
+	"""启动时分别设置普通用户 / 群聊 / 管理员专属命令菜单 + 检查中转频道权限。"""
+	await setup_bot_commands(application.bot)
 	await check_transit_rights(application)
 
 

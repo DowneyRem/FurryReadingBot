@@ -49,10 +49,29 @@ def test_chat_member_updates_are_subscribed() -> None:
 
 
 def test_transit_rights_check_is_registered(monkeypatch) -> None:
-	"""启动自检挂在 `post_init` 上（PTB 里同样只能通过 builder 传）。"""
+	"""启动菜单设置与权限自检都挂在 `post_init` 上（PTB 里同样只能通过 builder 传）。"""
 	app = build_test_app(monkeypatch)
 
-	assert app.post_init is bot.check_transit_rights
+	assert app.post_init is bot.post_init
+
+
+def test_post_init_sets_commands_and_checks_transit_rights(monkeypatch) -> None:
+	"""运行 `post_init` 会依次设置命令菜单与执行中转频道权限自检。"""
+	app = build_test_app(monkeypatch)
+	called: list[tuple[str, object]] = []
+
+	async def fake_setup(b) -> None:
+		called.append(("setup", b))
+
+	async def fake_check(a) -> None:
+		called.append(("check", a))
+
+	monkeypatch.setattr(bot, "setup_bot_commands", fake_setup)
+	monkeypatch.setattr(bot, "check_transit_rights", fake_check)
+
+	asyncio.run(app.post_init(app))
+
+	assert called == [("setup", app.bot), ("check", app)]
 
 
 def test_check_command_is_registered(monkeypatch) -> None:

@@ -12,6 +12,11 @@ from handlers.telegram.membership import (
 	transit_admin_policy,
 )
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
+from handlers.telegram.commands import (
+	GROUP_COMMANDS,
+	PRIVATE_COMMANDS,
+	setup_bot_commands,
+)
 from handlers.telegram.permissions import (
 	all_chats_rights,
 	check_transit_rights,
@@ -42,7 +47,9 @@ __all__ = [
 	"delete_message",
 	"error_handler",
 	"get_transit_member_status",
+	"GROUP_COMMANDS",
 	"log_to_test_channel",
+	"PRIVATE_COMMANDS",
 	"promote_to_transit_admin",
 	"reply",
 	"report_text",
@@ -53,6 +60,7 @@ __all__ = [
 	"send_transit_message",
 	"send_transit_text",
 	"SentDocument",
+	"setup_bot_commands",
 	"takedown_author",
 	"transit_admin_policy",
 	"transit_author_caption",
