@@ -44,6 +44,10 @@ from typing import Any
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 # 来源标签的唯一分隔符：只按 / 拆（不含空格、逗号等）
 SPLIT_RE = re.compile(r"/+")
+# 表头行 [Name]（不含数组表 [[Name]]）：把 tomllib 的「重复声明」翻译成行号提示
+TABLE_HEADER_RE = re.compile(r"^\s*\[([^\[\]]+)]\s*(?:#.*)?$")
+# tomllib 的定位后缀：3.12 还没有 .lineno / .colno 属性，只能从消息里取
+TOML_POSITION_RE = re.compile(r"\(at line (\d+), column (\d+)\)")
 # 顶层非标签的保留键
 RESERVED = {"meta"}
 MATCH_MODES = {"casefold"}
@@ -92,6 +96,26 @@ def _split_surface_pieces(surface: str) -> list[str]:
 
 def _is_str_list(value: Any) -> bool:
 	return isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+
+def _duplicated_aliases(aliases: list[str]) -> list[str]:
+	"""按 normalize() 找出重复的别名，返回重复出现的原样写法（保持出现顺序）。"""
+	seen: set[str] = set()
+	duplicates: list[str] = []
+	for alias in aliases:
+		key = normalize(alias)
+		if key in seen and alias not in duplicates:
+			duplicates.append(alias)
+		seen.add(key)
+	return duplicates
+
+
+class VocabularyLoadError(ValueError):
+	"""词表文件读不进来：编码错误 / TOML 语法错误。
+
+	消息已经带文件名、行列与修复提示，`str(exc)` 就能直接贴进 issue 或终端。
+	（继承 ValueError：调用方原有 `except ValueError` 仍然能接住。）
+	"""
 
 
 class Vocabulary:
@@ -185,8 +209,11 @@ class Vocabulary:
 				if isinstance(target, dict) and target.get("parts"):
 					self._err(f"{name}.parts: {ref!r} 也是复合标签；parts 不支持嵌套")
 			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
-			if len({normalize(alias) for alias in aliases}) != len(aliases):
-				self._warn(f"{name}: aliases 内部有重复（已忽略，不影响结果）")
+			duplicates = _duplicated_aliases(aliases)
+			if duplicates:
+				self._warn(
+					f"{name}: aliases 内部有重复 {duplicates}（已忽略，不影响结果）"
+				)
 			if any(normalize(alias) == name.casefold() for alias in aliases):
 				self._warn(f"{name}: 不必把规范名自己写进 aliases")
 
@@ -392,15 +419,67 @@ class Vocabulary:
 
 
 # ---------- 加载 ----------
+def _duplicate_table_headers(text: str) -> dict[str, list[int]]:
+	"""扫出重复声明的表头 → {表名: [行号, ...]}（数组表 ``[[x]]`` 不参与）。"""
+	positions: dict[str, list[int]] = {}
+	for linenumber, line in enumerate(text.splitlines(), start=1):
+		match = TABLE_HEADER_RE.match(line)
+		if match:
+			positions.setdefault(match.group(1).strip(), []).append(linenumber)
+	return {name: lines for name, lines in positions.items() if len(lines) > 1}
+
+
+def _toml_error_message(
+	path: Path, text: str, exc: tomllib.TOMLDecodeError
+) -> str:
+	"""把 tomllib 的位置型报错翻译成能直接定位 / 修复的一段话。
+
+	tomllib 只说 ``Cannot declare ('Incest',) twice (at line 1093, column 8)``，
+	不知道另一处在哪；这里补上重复表头的全部行号与出错源码行。
+	"""
+	lineno = getattr(exc, "lineno", None)
+	colno = getattr(exc, "colno", None)
+	if lineno is None:
+		match = TOML_POSITION_RE.search(str(exc))
+		if match:
+			lineno, colno = int(match.group(1)), int(match.group(2))
+	where = f"第 {lineno} 行，第 {colno} 列" if lineno else "位置未知"
+	parts = [f"标签词表 {path} 解析失败（{where}）：{exc}"]
+	duplicates = _duplicate_table_headers(text)
+	if duplicates:
+		detail = "；".join(
+			f"[{name}] 出现在" + "、".join(f"第 {line} 行" for line in lines)
+			for name, lines in duplicates.items()
+		)
+		parts.append(f"表头重复声明：{detail}。同一张表只能声明一次，请合并成一张。")
+	lines = text.splitlines()
+	if lineno and 0 < lineno <= len(lines):
+		parts.append(f"第 {lineno} 行：{lines[lineno - 1].strip()}")
+	return "\n".join(parts)
+
+
 def load_vocabulary(path: str | Path | None = None) -> Vocabulary:
 	"""读一份 tags.toml 并完成校验。
 
-	文件缺失 / TOML 语法错误直接抛异常，交给启动流程处理；
+	文件缺失直接抛 ``FileNotFoundError``；编码 / TOML 语法错误抛
+	``VocabularyLoadError``（消息带文件、行列与修复提示），交给启动流程处理。
 	结构性问题不抛异常，读 `Vocabulary.errors`（非空应阻断启动）与 `warnings`。
 	"""
 	target = Path(path) if path is not None else DEFAULT_PATH
-	with target.open("rb") as file:
-		return Vocabulary(tomllib.load(file))
+	try:
+		text = target.read_text(encoding="utf-8")
+	except UnicodeDecodeError as exc:
+		raise VocabularyLoadError(
+			f"标签词表 {target} 不是 UTF-8 编码：{exc}（请另存为 UTF-8）"
+		) from exc
+	# Windows 记事本可能带 BOM；TOML 规范不认它，但没必要因此拒载
+	if text.startswith("\ufeff"):
+		text = text.lstrip("\ufeff")
+	try:
+		data = tomllib.loads(text)
+	except tomllib.TOMLDecodeError as exc:
+		raise VocabularyLoadError(_toml_error_message(target, text, exc)) from exc
+	return Vocabulary(data)
 
 
 @lru_cache(maxsize=1)
@@ -408,10 +487,17 @@ def get_vocabulary() -> Vocabulary:
 	"""进程内共享一份词表：首次调用时加载 + 校验，之后只读。
 
 	docs/08 §7 要求「只加载一次」；errors / warnings 在这里直接写日志，
-	启动流程只需要检查 `get_vocabulary().errors` 是否为空。
-	文件缺失或 TOML 语法错误照旧抛异常（`lru_cache` 不会缓存异常）。
+	启动流程通常用 `services.tag_service.check_vocabulary()` 一步完成自检。
+	文件缺失或 TOML 语法错误照旧抛异常（`lru_cache` 不会缓存异常）；
+	其中 TOML 写坏会先打一条 ERROR，文件不存在交给调用方按「未启用」降级。
 	"""
-	vocab = load_vocabulary()
+	try:
+		vocab = load_vocabulary()
+	except VocabularyLoadError as exc:
+		# 文件存在但写坏（重复表头 / 语法错误 / 编码不对）才打 ERROR；
+		# 文件不存在属于「标签功能未启用」，由调用方按原有约定降级。
+		logger.error("标签词表加载失败：%s", exc)
+		raise
 	for error in vocab.errors:
 		logger.error("标签词表：%s", error)
 	for warning in vocab.warnings:
@@ -481,8 +567,12 @@ def canonicalize_tags(raws: Iterable[str] | None) -> list[str]:
 		return []
 	try:
 		return display_tags(values, limit=None)
-	except Exception:
-		logger.warning("标签规范化失败，保留原始写法", exc_info=True)
+	except Exception as exc:
+		logger.warning(
+			"标签规范化失败，保留原始写法：%s（词表有问题，详见启动日志）",
+			exc,
+			exc_info=True,
+		)
 		return values
 
 

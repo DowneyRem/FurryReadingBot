@@ -18,6 +18,7 @@ import sources.tags as tags_module
 from sources.tags import (
 	DEFAULT_PATH,
 	Vocabulary,
+	VocabularyLoadError,
 	canonicalize_tags,
 	display_tags,
 	get_vocabulary,
@@ -702,6 +703,55 @@ def test_lowercase_name_outside_lang_group_warns() -> None:
 def test_lowercase_name_in_lang_group_is_fine() -> None:
 	vocab = make_vocab({"zh": {"group": "lang", "order": 80}})
 	assert not any("PascalCase" in warning for warning in vocab.warnings)
+
+
+def test_duplicate_aliases_warn_with_the_alias_name() -> None:
+	"""「骨科, 骨科」这种重复要指名到具体写法，不能只说「有重复」。"""
+	vocab = make_vocab(
+		{"Dup": {"group": "act", "order": 80, "aliases": ["骨科", "骨科"]}}
+	)
+	assert any(
+		"骨科" in warning and "重复" in warning for warning in vocab.warnings
+	)
+
+
+# ---------- 加载错误：定位信息 ----------
+def test_load_vocabulary_reports_duplicate_table_headers(tmp_path: Path) -> None:
+	"""重复表头要把两处行号都报出来，而不是只丢 tomllib 的原文。"""
+	path = tmp_path / "tags.toml"
+	path.write_text(
+		'[meta]\nschema = 2\n\n[Incest]\ngroup = "act"\n\n[Incest]\ngroup = "act"\n',
+		encoding="utf-8",
+	)
+	with pytest.raises(VocabularyLoadError) as excinfo:
+		load_vocabulary(path)
+	message = str(excinfo.value)
+	assert str(path) in message
+	assert "[Incest]" in message
+	assert "第 4 行" in message and "第 7 行" in message
+	assert "同一张表只能声明一次" in message
+
+
+def test_load_vocabulary_reports_syntax_error_with_source_line(
+	tmp_path: Path,
+) -> None:
+	path = tmp_path / "tags.toml"
+	path.write_text("[meta]\nschema = \n", encoding="utf-8")
+	with pytest.raises(VocabularyLoadError) as excinfo:
+		load_vocabulary(path)
+	message = str(excinfo.value)
+	assert "解析失败" in message
+	assert "第 2 行" in message
+	assert "schema =" in message
+
+
+def test_load_vocabulary_accepts_utf8_bom(tmp_path: Path) -> None:
+	"""Windows 记事本可能带 BOM：归一后再解析，不因此拒载。"""
+	path = tmp_path / "tags.toml"
+	path.write_text("\ufeff[meta]\nschema = 2\n", encoding="utf-8")
+	vocab = load_vocabulary(path)
+	assert vocab.meta["schema"] == 2
+	assert vocab.errors == []
 
 
 # ---------- 文档示例（对真词表跑一遍，防止文档与实现漂移） ----------
