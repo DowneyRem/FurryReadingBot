@@ -1,9 +1,9 @@
-"""Bot 命令菜单配置：普通用户私聊 / 群聊菜单。
+"""Bot 命令菜单配置：普通用户 / 群聊 / 管理员专属私聊菜单。
 
-从 `bot.py` 抽出来，启动时由 `post_init` 调用一次：
+管理员判定只看 `TRANSIT_CHANNEL` 的 `creator` / `administrator`，不单独维护 ID 名单：
 
-	- 清掉可能干扰的中英文语言覆盖；
-	- 设置默认、全员私聊、群聊三套菜单；
+	- 启动时（`post_init`）：设置默认 / 全员私聊 / 群聊菜单，并读取中转频道管理员列表，
+	  为每一位非 Bot 管理员写入 `BotCommandScopeChat(chat_id=uid)` 专属私聊菜单；
 	- 私聊左下角菜单按钮保持为命令模式。
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 
 from telegram import (
 	BotCommand,
@@ -21,6 +21,8 @@ from telegram import (
 	MenuButtonCommands,
 )
 from telegram.error import BadRequest, Forbidden, RetryAfter
+
+from config import TRANSIT_CHANNEL
 
 
 logger = logging.getLogger(__name__)
@@ -100,6 +102,24 @@ async def _call_with_retry(action: Callable[[], Awaitable[Any]]) -> Any:
 		return await action()
 
 
+def _human_admin_ids(
+		members: Iterable[Any], *, bot_id: Any = None) -> list[int]:
+	"""从频道管理员列表里提取非 Bot 管理员的用户数字 ID（保序去重）。"""
+	self_id = _parse_user_id(bot_id)
+	ids: list[int] = []
+	seen: set[int] = set()
+	for member in members:
+		user = getattr(member, "user", None)
+		if user is None or getattr(user, "is_bot", False):
+			continue
+		uid = _parse_user_id(getattr(user, "id", None))
+		if uid is None or uid == self_id or uid in seen:
+			continue
+		seen.add(uid)
+		ids.append(uid)
+	return ids
+
+
 async def set_admin_commands(bot: Any, user_id: str | int) -> bool:
 	"""为指定管理员设置私聊专属菜单；失败只记日志，不抛异常。"""
 	if bot is None:
@@ -163,6 +183,27 @@ async def sync_user_commands(
 	return await clear_admin_commands(bot, uid)
 
 
+async def sync_transit_admin_commands(bot: Any) -> tuple[int, int]:
+	"""启动时读取中转频道管理员列表，批量写入专属私聊菜单；返回 `(成功数, 总人数)`。"""
+	if bot is None or not TRANSIT_CHANNEL:
+		logger.info("未配置中转频道，跳过管理员专属菜单同步")
+		return 0, 0
+
+	try:
+		members = list(await bot.get_chat_administrators(TRANSIT_CHANNEL))
+	except Exception:
+		logger.warning(
+			"查询中转频道管理员失败，跳过管理员专属菜单同步", exc_info=True)
+		return 0, 0
+
+	admin_ids = _human_admin_ids(members, bot_id=getattr(bot, "id", None))
+	synced = 0
+	for uid in admin_ids:
+		if await set_admin_commands(bot, uid):
+			synced += 1
+	return synced, len(admin_ids)
+
+
 async def setup_bot_commands(bot: Any) -> None:
 	"""初始化默认 / 私聊 / 群聊菜单。"""
 	if bot is None:
@@ -183,6 +224,7 @@ async def setup_bot_commands(bot: Any) -> None:
 	except Exception:
 		# 菜单设置失败（Token 无效等）不该拦住启动，后面还有权限自检
 		logger.warning("设置公开命令菜单失败", exc_info=True)
-		return
 
-	logger.info("已设置私聊与群聊命令菜单")
+	synced, total = await sync_transit_admin_commands(bot)
+	logger.info(
+		"已设置私聊、群聊命令菜单及 %d/%d 位管理员专属菜单", synced, total)

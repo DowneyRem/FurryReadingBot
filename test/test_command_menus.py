@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+from types import SimpleNamespace
 
 from telegram import (
 	BotCommandScopeAllGroupChats,
@@ -30,16 +31,29 @@ class FakeBot:
 
 	def __init__(
 			self,
+			bot_id: int = 999,
+			admins: list | None = None,
 			*,
 			public_error: Exception | None = None,
+			admin_error: Exception | None = None,
 			set_errors: dict[int, Exception] | None = None,
 			delete_errors: dict[int, Exception] | None = None) -> None:
+		self.id = bot_id
+		self.admins = list(admins or [])
 		self.public_error = public_error
+		self.admin_error = admin_error
 		self.set_errors = dict(set_errors or {})
 		self.delete_errors = dict(delete_errors or {})
 		self.deleted_commands: list[dict] = []
 		self.set_commands: list[dict] = []
 		self.menu_buttons: list[dict] = []
+		self.admin_queries: list = []
+
+	async def get_chat_administrators(self, chat_id):
+		self.admin_queries.append(chat_id)
+		if self.admin_error is not None:
+			raise self.admin_error
+		return self.admins
 
 	async def delete_my_commands(self, **kwargs) -> bool:
 		scope = kwargs.get("scope")
@@ -68,6 +82,10 @@ class FakeBot:
 		return True
 
 
+def make_member(user_id: int, *, is_bot: bool = False) -> SimpleNamespace:
+	return SimpleNamespace(user=SimpleNamespace(id=user_id, is_bot=is_bot))
+
+
 def test_public_menus_are_valid() -> None:
 	"""公开命令必须符合 Telegram 的 BotCommand 限制。"""
 	for commands in (
@@ -82,8 +100,19 @@ def test_public_menus_are_valid() -> None:
 			assert cmd.description.strip()
 
 
-def test_setup_bot_commands_sets_public_menus() -> None:
-	bot = FakeBot()
+def test_setup_bot_commands_sets_public_and_admin_menus(monkeypatch) -> None:
+	commands_module.clear_command_menu_cache()
+	monkeypatch.setattr(commands_module, "TRANSIT_CHANNEL", "-100123")
+	bot = FakeBot(
+		bot_id=999,
+		admins=[
+			make_member(999, is_bot=True),
+			make_member(888, is_bot=True),
+			make_member(101),
+			make_member(102),
+			make_member(101),
+		],
+	)
 
 	run(commands_module.setup_bot_commands(bot))
 
@@ -102,7 +131,16 @@ def test_setup_bot_commands_sets_public_menus() -> None:
 			"commands": commands_module.GROUP_COMMANDS,
 			"scope": BotCommandScopeAllGroupChats(),
 		},
+		{
+			"commands": commands_module.ADMIN_PRIVATE_COMMANDS,
+			"scope": BotCommandScopeChat(chat_id=101),
+		},
+		{
+			"commands": commands_module.ADMIN_PRIVATE_COMMANDS,
+			"scope": BotCommandScopeChat(chat_id=102),
+		},
 	]
+	assert bot.admin_queries == ["-100123"]
 
 
 def test_setup_bot_commands_survives_menu_failure() -> None:
@@ -189,6 +227,47 @@ def test_admin_commands_skip_unreachable_users() -> None:
 	assert run(commands_module.clear_admin_commands(bot, 43)) is False
 	assert bot.set_commands == []
 	assert bot.deleted_commands == []
+
+
+def test_sync_transit_admin_commands_skips_when_channel_missing(
+		monkeypatch) -> None:
+	commands_module.clear_command_menu_cache()
+	monkeypatch.setattr(commands_module, "TRANSIT_CHANNEL", "")
+	bot = FakeBot(admins=[make_member(101)])
+
+	assert run(commands_module.sync_transit_admin_commands(bot)) == (0, 0)
+	assert bot.admin_queries == []
+	assert bot.set_commands == []
+
+
+def test_sync_transit_admin_commands_survives_admin_query_failure(
+		monkeypatch) -> None:
+	commands_module.clear_command_menu_cache()
+	monkeypatch.setattr(commands_module, "TRANSIT_CHANNEL", "-100123")
+	bot = FakeBot(admin_error=RuntimeError("network error"))
+
+	assert run(commands_module.sync_transit_admin_commands(bot)) == (0, 0)
+	assert bot.set_commands == []
+
+
+def test_sync_transit_admin_commands_continues_after_chat_not_found(
+		monkeypatch) -> None:
+	"""某个管理员没点过 Start（Chat not found）或已拉黑时，不影响其他管理员与启动。"""
+	commands_module.clear_command_menu_cache()
+	monkeypatch.setattr(commands_module, "TRANSIT_CHANNEL", "-100123")
+	bot = FakeBot(
+		admins=[make_member(101), make_member(102), make_member(103)],
+		set_errors={
+			101: BadRequest("Chat not found"),
+			102: Forbidden("bot was blocked by the user"),
+		},
+	)
+
+	assert run(commands_module.sync_transit_admin_commands(bot)) == (1, 3)
+	assert bot.set_commands == [{
+		"commands": commands_module.ADMIN_PRIVATE_COMMANDS,
+		"scope": BotCommandScopeChat(chat_id=103),
+	}]
 
 
 def test_sync_user_commands_deduplicates_same_state() -> None:
