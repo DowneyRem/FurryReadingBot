@@ -9,15 +9,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from telegram import (
 	BotCommand,
 	BotCommandScopeAllGroupChats,
 	BotCommandScopeAllPrivateChats,
+	BotCommandScopeChat,
 	MenuButtonCommands,
 )
+from telegram.error import BadRequest, Forbidden, RetryAfter
 
 
 logger = logging.getLogger(__name__)
@@ -38,6 +41,126 @@ GROUP_COMMANDS: tuple[BotCommand, ...] = (
 	BotCommand("down", "下载分享指定小说"),
 	BotCommand("sponsor", "众筹以及开源地址"),
 )
+
+# 只有管理员才用得到的命令；`BotCommandScopeChat` 是替换而不是追加，
+# 所以管理员私聊菜单 = 公开私聊菜单 + 这一组。
+ADMIN_ONLY_COMMANDS: tuple[BotCommand, ...] = (
+	BotCommand("review", "推送待审核申请"),
+	BotCommand("sync", "同步运行数据"),
+	BotCommand("pack", "打包小说合集"),
+	BotCommand("check", "检测 Bot 权限"),
+	BotCommand("furryadd", "添加兽人作者"),
+	BotCommand("furryremove", "删除兽人作者"),
+	BotCommand("blackadd", "下架指定作者"),
+	BotCommand("blackremove", "取消下架作者"),
+	BotCommand("promote", "授予中转频道管理权限"),
+)
+
+ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
+	PRIVATE_COMMANDS + ADMIN_ONLY_COMMANDS
+)
+
+# 进程内记录每个用户上次写入的菜单状态（True = 管理员菜单），
+# 避免每次 /start、/help、权限微调都重复调用 Telegram。
+_menu_synced: dict[str, bool] = {}
+
+
+def clear_command_menu_cache(user_id: str | int | None = None) -> None:
+	"""清空进程内的个人菜单同步状态（测试或强刷用）。"""
+	if user_id is None:
+		_menu_synced.clear()
+		return
+	_menu_synced.pop(str(user_id), None)
+
+
+def _parse_user_id(user_id: Any) -> int | None:
+	"""解析正整数用户 UID；频道负数 ID、布尔值或非数字返回 None。"""
+	if isinstance(user_id, bool) or user_id is None:
+		return None
+	raw = str(user_id).strip()
+	if not raw.isdigit():
+		return None
+	uid = int(raw)
+	return uid if uid > 0 else None
+
+
+def _seconds(value: Any) -> float:
+	"""`RetryAfter.retry_after` 可能是 timedelta，也可能是秒数。"""
+	return value.total_seconds() if hasattr(value, "total_seconds") else float(value)
+
+
+async def _call_with_retry(action: Callable[[], Awaitable[Any]]) -> Any:
+	"""调用 Telegram 命令菜单接口；遇到 `RetryAfter` 等一轮后再试一次。"""
+	try:
+		return await action()
+	except RetryAfter as exc:
+		wait = _seconds(exc.retry_after)
+		logger.info("命令菜单设置被限流，%.0f 秒后重试", wait)
+		await asyncio.sleep(wait)
+		return await action()
+
+
+async def set_admin_commands(bot: Any, user_id: str | int) -> bool:
+	"""为指定管理员设置私聊专属菜单；失败只记日志，不抛异常。"""
+	if bot is None:
+		return False
+	uid = _parse_user_id(user_id)
+	if uid is None:
+		return False
+
+	try:
+		await _call_with_retry(lambda: bot.set_my_commands(
+			ADMIN_PRIVATE_COMMANDS,
+			scope=BotCommandScopeChat(chat_id=uid),
+		))
+		_menu_synced[str(uid)] = True
+		return True
+	except (Forbidden, BadRequest) as exc:
+		logger.info("设置管理员专属菜单跳过 user=%s：%s", uid, exc)
+		return False
+	except Exception:
+		logger.warning("设置管理员专属菜单失败 user=%s", uid, exc_info=True)
+		return False
+
+
+async def clear_admin_commands(bot: Any, user_id: str | int) -> bool:
+	"""删除指定用户的私聊专属菜单，使其退回普通私聊菜单。"""
+	if bot is None:
+		return False
+	uid = _parse_user_id(user_id)
+	if uid is None:
+		return False
+
+	try:
+		await _call_with_retry(lambda: bot.delete_my_commands(
+			scope=BotCommandScopeChat(chat_id=uid),
+		))
+		_menu_synced[str(uid)] = False
+		return True
+	except (Forbidden, BadRequest) as exc:
+		logger.info("清除管理员专属菜单跳过 user=%s：%s", uid, exc)
+		# 对方没私聊过 Bot / 已拉黑时无法删除菜单；仍记成非管理员，
+		# 避免之后每次 /start、/help 都重复撞同一个错误。
+		_menu_synced[str(uid)] = False
+		return False
+	except Exception:
+		logger.warning("清除管理员专属菜单失败 user=%s", uid, exc_info=True)
+		return False
+
+
+async def sync_user_commands(
+		bot: Any, user_id: str | int, *,
+		is_admin: bool, force: bool = False) -> bool:
+	"""按身份同步个人私聊菜单；同一进程内已同步过相同身份时跳过重复请求。"""
+	uid = _parse_user_id(user_id)
+	if uid is None:
+		return False
+	key = str(uid)
+	if not force and _menu_synced.get(key) is is_admin:
+		return True
+	if is_admin:
+		return await set_admin_commands(bot, uid)
+	return await clear_admin_commands(bot, uid)
 
 
 async def setup_bot_commands(bot: Any) -> None:

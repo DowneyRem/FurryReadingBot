@@ -13,9 +13,15 @@ from handlers.telegram.membership import (
 )
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 from handlers.telegram.commands import (
+	ADMIN_ONLY_COMMANDS,
+	ADMIN_PRIVATE_COMMANDS,
 	GROUP_COMMANDS,
 	PRIVATE_COMMANDS,
+	clear_admin_commands,
+	clear_command_menu_cache,
+	set_admin_commands,
 	setup_bot_commands,
+	sync_user_commands,
 )
 from handlers.telegram.permissions import (
 	all_chats_rights,
@@ -37,12 +43,16 @@ from handlers.telegram.transit import (
 from handlers.telegram.upload import SentDocument, upload_file
 
 __all__ = [
+	"ADMIN_ONLY_COMMANDS",
+	"ADMIN_PRIVATE_COMMANDS",
 	"admin_rights",
 	"all_chats_rights",
 	"blacklist_caption",
 	"chat_target",
 	"check_transit_rights",
 	"chats_report_text",
+	"clear_admin_commands",
+	"clear_command_menu_cache",
 	"clear_membership_cache",
 	"delete_message",
 	"error_handler",
@@ -60,7 +70,9 @@ __all__ = [
 	"send_transit_message",
 	"send_transit_text",
 	"SentDocument",
+	"set_admin_commands",
 	"setup_bot_commands",
+	"sync_user_commands",
 	"takedown_author",
 	"transit_admin_policy",
 	"transit_author_caption",

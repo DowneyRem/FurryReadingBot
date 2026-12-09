@@ -12,8 +12,10 @@ import importlib
 from telegram import (
 	BotCommandScopeAllGroupChats,
 	BotCommandScopeAllPrivateChats,
+	BotCommandScopeChat,
 	MenuButtonCommands,
 )
+from telegram.error import BadRequest, Forbidden, RetryAfter
 
 
 commands_module = importlib.import_module("handlers.telegram.commands")
@@ -26,20 +28,35 @@ def run(coro):
 class FakeBot:
 	"""记录命令菜单请求。"""
 
-	def __init__(self, *, public_error: Exception | None = None) -> None:
+	def __init__(
+			self,
+			*,
+			public_error: Exception | None = None,
+			set_errors: dict[int, Exception] | None = None,
+			delete_errors: dict[int, Exception] | None = None) -> None:
 		self.public_error = public_error
+		self.set_errors = dict(set_errors or {})
+		self.delete_errors = dict(delete_errors or {})
 		self.deleted_commands: list[dict] = []
 		self.set_commands: list[dict] = []
 		self.menu_buttons: list[dict] = []
 
 	async def delete_my_commands(self, **kwargs) -> bool:
-		if self.public_error is not None:
+		scope = kwargs.get("scope")
+		if isinstance(scope, BotCommandScopeChat):
+			if scope.chat_id in self.delete_errors:
+				raise self.delete_errors[scope.chat_id]
+		elif self.public_error is not None:
 			raise self.public_error
 		self.deleted_commands.append(kwargs)
 		return True
 
 	async def set_my_commands(self, commands, **kwargs) -> bool:
-		if self.public_error is not None:
+		scope = kwargs.get("scope")
+		if isinstance(scope, BotCommandScopeChat):
+			if scope.chat_id in self.set_errors:
+				raise self.set_errors[scope.chat_id]
+		elif self.public_error is not None:
 			raise self.public_error
 		self.set_commands.append({"commands": tuple(commands), **kwargs})
 		return True
@@ -94,3 +111,103 @@ def test_setup_bot_commands_survives_menu_failure() -> None:
 	run(commands_module.setup_bot_commands(bot))
 
 	assert bot.set_commands == []
+
+
+EXPECTED_ADMIN_COMMANDS = (
+	"start", "help", "sponsor", "down", "furry", "black",
+	"review", "sync", "pack", "check",
+	"furryadd", "furryremove", "blackadd", "blackremove", "promote",
+)
+
+
+def test_admin_menus_are_valid_and_extend_private() -> None:
+	"""管理员菜单必须完整包含普通私聊命令（BotCommandScopeChat 是替换而非追加）。"""
+	assert (
+		commands_module.ADMIN_PRIVATE_COMMANDS
+		== commands_module.PRIVATE_COMMANDS + commands_module.ADMIN_ONLY_COMMANDS
+	)
+	admin_names = [cmd.command for cmd in commands_module.ADMIN_PRIVATE_COMMANDS]
+	assert len(admin_names) == len(set(admin_names))
+	assert tuple(admin_names) == EXPECTED_ADMIN_COMMANDS
+	assert len(admin_names) <= 100
+	for cmd in commands_module.ADMIN_PRIVATE_COMMANDS:
+		assert 1 <= len(cmd.command) <= 32
+		assert cmd.command.replace("_", "").isalnum()
+		assert cmd.command == cmd.command.lower()
+		assert cmd.description.strip()
+
+
+def test_set_and_clear_admin_commands_reject_invalid_ids() -> None:
+	bot = FakeBot()
+
+	for invalid in ("", "abc", -100123, 0, True, None):
+		assert run(commands_module.set_admin_commands(bot, invalid)) is False
+		assert run(commands_module.clear_admin_commands(bot, invalid)) is False
+
+	assert bot.set_commands == []
+	assert bot.deleted_commands == []
+
+
+def test_set_and_clear_admin_commands_retry_after_flood_wait() -> None:
+	class FlakyBot(FakeBot):
+		def __init__(self) -> None:
+			super().__init__()
+			self.set_attempts = 0
+			self.del_attempts = 0
+
+		async def set_my_commands(self, commands, **kwargs) -> bool:
+			self.set_attempts += 1
+			if self.set_attempts == 1:
+				raise RetryAfter(0)
+			return await super().set_my_commands(commands, **kwargs)
+
+		async def delete_my_commands(self, **kwargs) -> bool:
+			self.del_attempts += 1
+			if self.del_attempts == 1:
+				raise RetryAfter(0)
+			return await super().delete_my_commands(**kwargs)
+
+	commands_module.clear_command_menu_cache()
+	bot = FlakyBot()
+
+	assert run(commands_module.set_admin_commands(bot, 42)) is True
+	assert bot.set_attempts == 2
+	assert len(bot.set_commands) == 1
+	assert run(commands_module.clear_admin_commands(bot, 42)) is True
+	assert bot.del_attempts == 2
+	assert bot.deleted_commands == [{"scope": BotCommandScopeChat(chat_id=42)}]
+
+
+def test_admin_commands_skip_unreachable_users() -> None:
+	"""对方没私聊过 Bot / 已拉黑时只记日志，不影响调用方。"""
+	bot = FakeBot(
+		set_errors={42: BadRequest("Chat not found")},
+		delete_errors={43: Forbidden("bot was blocked by the user")},
+	)
+
+	assert run(commands_module.set_admin_commands(bot, 42)) is False
+	assert run(commands_module.clear_admin_commands(bot, 43)) is False
+	assert bot.set_commands == []
+	assert bot.deleted_commands == []
+
+
+def test_sync_user_commands_deduplicates_same_state() -> None:
+	commands_module.clear_command_menu_cache()
+	bot = FakeBot()
+
+	assert run(commands_module.sync_user_commands(bot, 42, is_admin=True)) is True
+	assert len(bot.set_commands) == 1
+	# 同一身份重复同步：不再请求 Telegram
+	assert run(commands_module.sync_user_commands(bot, 42, is_admin=True)) is True
+	assert len(bot.set_commands) == 1
+
+	assert run(commands_module.sync_user_commands(bot, 42, is_admin=False)) is True
+	assert len(bot.set_commands) == 1
+	assert len(bot.deleted_commands) == 1
+	assert run(commands_module.sync_user_commands(bot, 42, is_admin=False)) is True
+	assert len(bot.deleted_commands) == 1
+
+	# force=True 强刷
+	assert run(commands_module.sync_user_commands(
+		bot, 42, is_admin=False, force=True)) is True
+	assert len(bot.deleted_commands) == 2
