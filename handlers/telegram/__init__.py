@@ -13,7 +13,6 @@ from handlers.telegram.membership import (
 )
 from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 from handlers.telegram.commands import (
-	ADMIN_ONLY_COMMANDS,
 	ADMIN_PRIVATE_COMMANDS,
 	GROUP_COMMANDS,
 	PRIVATE_COMMANDS,
@@ -45,7 +44,6 @@ from handlers.telegram.transit import (
 from handlers.telegram.upload import SentDocument, upload_file
 
 __all__ = [
-	"ADMIN_ONLY_COMMANDS",
 	"ADMIN_PRIVATE_COMMANDS",
 	"admin_rights",
 	"all_chats_rights",

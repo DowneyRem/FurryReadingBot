@@ -88,18 +88,14 @@ def make_member(user_id: int, *, is_bot: bool = False) -> SimpleNamespace:
 
 
 EXPECTED_ADMIN_COMMANDS = (
-	"start", "help", "sponsor", "down", "furry", "black",
-	"review", "sync", "pack", "check",
-	"furryadd", "furryremove", "blackadd", "blackremove", "promote",
+	"start", "help", "down", "check", "promote",
+	"review", "sync", "pack",
+	"furryadd", "furryremove", "blackadd", "blackremove",
 )
 
 
-def test_command_menus_are_valid_and_admin_extends_private() -> None:
-	"""管理员菜单必须完整包含普通私聊命令（BotCommandScopeChat 是替换而非追加）。"""
-	assert (
-		commands_module.ADMIN_PRIVATE_COMMANDS
-		== commands_module.PRIVATE_COMMANDS + commands_module.ADMIN_ONLY_COMMANDS
-	)
+def test_command_menus_are_valid() -> None:
+	"""管理员菜单直接使用 ADMIN_PRIVATE_COMMANDS，不再依赖额外常量。"""
 	admin_names = [cmd.command for cmd in commands_module.ADMIN_PRIVATE_COMMANDS]
 	assert len(admin_names) == len(set(admin_names))
 	assert tuple(admin_names) == EXPECTED_ADMIN_COMMANDS

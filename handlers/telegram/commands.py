@@ -49,22 +49,22 @@ GROUP_COMMANDS: tuple[BotCommand, ...] = (
 	BotCommand("sponsor", "众筹以及开源地址"),
 )
 
-# 只有管理员才用得到的命令；`BotCommandScopeChat` 是替换而不是追加，
-# 所以管理员私聊菜单 = 公开私聊菜单 + 这一组。
-ADMIN_ONLY_COMMANDS: tuple[BotCommand, ...] = (
+ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
+	BotCommand("start", "开始使用"),
+	BotCommand("help", "查看命令"),
+	BotCommand("down", "下载分享指定小说"),
+
+	BotCommand("check", "检测 Bot 权限"),
+	BotCommand("promote", "获取管理权限"),
+
 	BotCommand("review", "推送待审核申请"),
 	BotCommand("sync", "同步运行数据"),
 	BotCommand("pack", "打包小说合集"),
-	BotCommand("check", "检测 Bot 权限"),
+
 	BotCommand("furryadd", "添加兽人作者"),
 	BotCommand("furryremove", "删除兽人作者"),
 	BotCommand("blackadd", "下架指定作者"),
 	BotCommand("blackremove", "取消下架作者"),
-	BotCommand("promote", "授予中转频道管理权限"),
-)
-
-ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
-	PRIVATE_COMMANDS + ADMIN_ONLY_COMMANDS
 )
 
 # 进程内记录每个用户上次写入的菜单状态（True = 管理员菜单），
