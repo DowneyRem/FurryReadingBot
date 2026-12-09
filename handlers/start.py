@@ -13,25 +13,25 @@ from handlers.telegram import (
 
 
 USER_COMMANDS = (
-	"/start 开始",
-	"/help 查看命令",
+	"/start - 开始使用",
+	"/help - 查看命令",
 	# "/ping 查看 uid 和语言",
-	"/sponsor 众筹 & 代码开源",
-	"/down 下载并分享",
-	"/black 申请下架（主页链接或ID）",
-	"/furry 申请兽人作者（主页链接或ID）",
-	"/promote 申请 Bot 管理（可指定用户名/UID）",
+	"/sponsor - 众筹 & 代码开源",
+	"/down <链接> - 下载并分享",
+	"/furry <主页链接/ID> - 申请收录兽人作者",
+	"/black <主页链接/ID> - 申请下架作者作品",
+	"/promote [用户名/UID] - 申请 Bot 管理权限",
 )
+
 ADMIN_COMMANDS = (
-	"以下功能仅管理可用：",
-	"/check 检测 Bot 权限",
-	"/review 推送待审核申请",
-	"/sync [data|linpx] 同步运行数据",
-	"/pack [26|26H1|2601] 打包小说合集",
-	"/blackadd 添加黑名单（主页链接或ID，可批量）",
-	"/furryadd 添加兽人作者（主页链接或ID，可批量）",
-	"/blackremove 移出黑名单（主页链接或ID，可批量）",
-	"/furryremove 移出兽人作者（主页链接或ID，可批量）",
+	"/check - 检测 Bot 权限",
+	"/review - 推送待审核申请",
+	"/sync [data|linpx] - 同步运行数据",
+	"/pack [26|26H1|2601] - 打包小说合集",
+	"/furryadd <主页链接/ID> - 添加兽人作者",
+	"/blackadd <主页链接/ID> - 下架指定作者",
+	"/furryremove <主页链接/ID> - 删除兽人作者",
+	"/blackremove <主页链接/ID> - 取消下架作者",
 )
 
 
@@ -43,19 +43,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		return
 
 	text = [
-		f"你好，我是 {FURRY_READING} 的小说分享投稿 Bot",
-		f"向我发送 Pixiv / Linpx 小说链接即可下载",
-		f"下载后点击按钮即可分享至 {FURRY_READING}",
-		f"/help 查看命令"
+		f"你好，我是 {FURRY_READING} 的小说分享 Bot",
+		f"向我发送 Pixiv 小说链接即可下载小说",
+		f"点击按钮即可分享至 {FURRY_READING}",
 	]
 	await update.message.reply_text("\n".join(text))
 
 
 def help_text(*, is_admin: bool) -> str:
 	"""帮助文案：非管理员只有公开命令，管理员额外看到管理命令。"""
+	tips = ["<参数> 为必需参数，[参数] 为可选参数"]
 	lines = list(USER_COMMANDS)
 	if is_admin:
-		lines += ["", *ADMIN_COMMANDS]
+		lines.extend(["", *ADMIN_COMMANDS, ""])
+	lines.extend(tips)
 	return "\n".join(lines)
 
 
