@@ -90,8 +90,8 @@ def test_admin_help_shows_all_commands() -> None:
 
 def test_check_command_only_listed_in_admin_section() -> None:
 	"""`/check` 不需要管理权限，但只在管理段展示。"""
-	assert "/check 检测 Bot 权限" in help_text(is_admin=True)
-	assert "/check 检测 Bot 权限" not in help_text(is_admin=False)
+	assert "/check - 检测 Bot 权限" in help_text(is_admin=True)
+	assert "/check - 检测 Bot 权限" not in help_text(is_admin=False)
 
 
 def test_promote_command_is_public() -> None:
