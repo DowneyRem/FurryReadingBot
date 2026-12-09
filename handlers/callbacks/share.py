@@ -10,7 +10,7 @@ WebDAV：无临时区。仅在以下时机上传长期区（root/小说/年/月�
 本地文件删除：
   1. 正式频道分享成功并完成归档后；
   2. 用户拒绝分享 / 中转 cfn / 作者禁止；
-  3. 下载后 24 小时超时（含中转等待审核未处理）。
+  3. 下载后按 LOCAL_FILE_KEEP_SECONDS（默认 3 天）超时（含中转等待审核未处理）。
   中转分享成功时不删本地，留给 cfy 优先读源文件。
 """
 
@@ -281,7 +281,7 @@ async def share(
 		return result
 
 	# 正式频道：上传 WebDAV 长期区后再删本地。
-	# 中转：不上传网盘、不删本地——等 cfy/cfn 或 24h 超时，保证审查期有源文件。
+	# 中转：不上传网盘、不删本地——等 cfy/cfn 或本地 TTL 超时，保证审查期有源文件。
 	if not result.transit and artifact.file_type == "txt":
 		schedule_archive_then_delete(
 			update, context,

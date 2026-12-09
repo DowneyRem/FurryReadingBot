@@ -446,7 +446,7 @@ class DownloadService:
 			elif artifact.from_cache and file_id and not artifact.file_id:
 				self.cache.update_file_id(artifact.cache_key, file_id)
 		finally:
-			# 1h 超时删除本地产物（用户分享 / 拒绝时会提前删）
+			# 按 LOCAL_FILE_KEEP_SECONDS 延迟删除本地产物（用户分享 / 拒绝时会提前删）
 			if artifact.cleanup and artifact.path is not None:
 				self._schedule_discard(
 					artifact.path, artifact.cache_key, LOCAL_FILE_KEEP_SECONDS)
