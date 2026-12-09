@@ -8,8 +8,10 @@ from handlers.admin import promote_from_deeplink
 from handlers.telegram import (
 	all_chats_rights,
 	chats_report_text,
+	sync_private_menu_for_decision,
 	transit_admin_policy,
 )
+from handlers.telegram.admin import chat_type_name
 
 
 USER_COMMANDS = (
@@ -42,12 +44,25 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		await promote_from_deeplink(update, context)
 		return
 
+	message = update.effective_message
+	if message is None:
+		return
+	user = update.effective_user
+	chat = getattr(update, "effective_chat", None)
+	# 私聊 /start 顺带补一次管理员菜单：Bot 停机期间被授权 / 撤权都不会漏。
+	# clear_unknown=False：普通新用户第一次 /start 不应该多发一次删除菜单请求。
+	if (user is not None
+			and chat_type_name(getattr(chat, "type", None)) == "private"):
+		decision = await transit_admin_policy(context.bot).check(user.id)
+		await sync_private_menu_for_decision(
+			update, context.bot, user.id, decision, clear_unknown=False)
+
 	text = [
 		f"你好，我是 {FURRY_READING} 的小说分享 Bot",
 		f"向我发送 Pixiv 小说链接即可下载小说",
 		f"点击按钮即可分享至 {FURRY_READING}",
 	]
-	await update.message.reply_text("\n".join(text))
+	await message.reply_text("\n".join(text))
 
 
 def help_text(*, is_admin: bool) -> str:
@@ -71,6 +86,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	if user is not None:
 		decision = await transit_admin_policy(context.bot).check(user.id)
 		is_admin = decision.allowed
+		await sync_private_menu_for_decision(
+			update, context.bot, user.id, decision)
 	await message.reply_text(help_text(is_admin=is_admin))
 
 

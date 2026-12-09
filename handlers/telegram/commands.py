@@ -1,10 +1,14 @@
-"""Bot 命令菜单配置：普通用户 / 群聊 / 管理员专属私聊菜单。
+"""Bot 命令菜单配置与同步：普通用户 / 群聊 / 管理员专属私聊菜单。
 
 管理员判定只看 `TRANSIT_CHANNEL` 的 `creator` / `administrator`，不单独维护 ID 名单：
 
 	- 启动时（`post_init`）：设置默认 / 全员私聊 / 群聊菜单，并读取中转频道管理员列表，
 	  为每一位非 Bot 管理员写入 `BotCommandScopeChat(chat_id=uid)` 专属私聊菜单；
-	- 私聊左下角菜单按钮保持为命令模式。
+	- `/promote` 授权成功或 `chat_member` 监听到升为管理员：立即写入专属私聊菜单；
+	- `chat_member` 监听到管理员降权 / 退群 / 被踢：立即删除 `BotCommandScopeChat`，
+	  回退到普通私聊菜单；
+	- 私聊 `/start` / `/help` / 管理命令：补全启动时因未私聊过 Bot（`Chat not found`）
+	  而跳过的管理员菜单，或在停机期间被撤权后即时清理残留菜单。
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from telegram import (
 from telegram.error import BadRequest, Forbidden, RetryAfter
 
 from config import TRANSIT_CHANNEL
+from handlers.telegram.admin import chat_type_name
 
 
 logger = logging.getLogger(__name__)
@@ -183,6 +188,27 @@ async def sync_user_commands(
 	return await clear_admin_commands(bot, uid)
 
 
+async def sync_private_menu_for_decision(
+		update: Any, bot: Any, user_id: str | int, decision: Any,
+		*, clear_unknown: bool = True) -> None:
+	"""在私聊中按 `AdminDecision` 同步个人菜单（非私聊或身份未确认时不动）。
+
+	`clear_unknown=False` 时，只有本进程曾经为该用户写过管理员菜单才会清理；
+	用于 `/start`，避免普通新用户首次启动都多发一次 `deleteMyCommands`。
+	"""
+	chat = getattr(update, "effective_chat", None)
+	if chat_type_name(getattr(chat, "type", None)) != "private":
+		return
+	if getattr(decision, "allowed", False):
+		await sync_user_commands(bot, user_id, is_admin=True)
+		return
+	if getattr(decision, "status", None) is None:
+		return
+	if not clear_unknown and _menu_synced.get(str(user_id)) is not True:
+		return
+	await sync_user_commands(bot, user_id, is_admin=False)
+
+
 async def sync_transit_admin_commands(bot: Any) -> tuple[int, int]:
 	"""启动时读取中转频道管理员列表，批量写入专属私聊菜单；返回 `(成功数, 总人数)`。"""
 	if bot is None or not TRANSIT_CHANNEL:
@@ -205,7 +231,7 @@ async def sync_transit_admin_commands(bot: Any) -> tuple[int, int]:
 
 
 async def setup_bot_commands(bot: Any) -> None:
-	"""初始化默认 / 私聊 / 群聊菜单。"""
+	"""初始化默认 / 私聊 / 群聊菜单，并同步中转频道管理员的专属私聊菜单。"""
 	if bot is None:
 		return
 

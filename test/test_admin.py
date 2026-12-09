@@ -20,7 +20,7 @@ import inspect
 import logging
 from types import SimpleNamespace
 
-from telegram import Bot
+from telegram import Bot, BotCommandScopeChat
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, RetryAfter
 
@@ -29,6 +29,7 @@ from handlers.telegram.admin import admin_rights, promote_to_transit_admin
 
 # handlers/__init__ 导出的是函数，patch 模块属性时要显式取模块
 admin_module = importlib.import_module("handlers.admin")
+commands_module = importlib.import_module("handlers.telegram.commands")
 
 TRANSIT_ID = -1001234567890
 
@@ -67,6 +68,16 @@ class FakeBot:
 		self.chat_queries: list = []
 		self.member_queries: list[tuple] = []
 		self.admin_queries: list = []
+		self.command_sets: list[dict] = []
+		self.command_deletes: list[dict] = []
+
+	async def set_my_commands(self, commands, **kwargs) -> bool:
+		self.command_sets.append({"commands": tuple(commands), **kwargs})
+		return True
+
+	async def delete_my_commands(self, **kwargs) -> bool:
+		self.command_deletes.append(kwargs)
+		return True
 
 	async def send_message(self, **kwargs) -> None:
 		if self.dm_error is not None:
@@ -166,6 +177,7 @@ def patch(monkeypatch, *, channel: str = str(TRANSIT_ID)) -> dict:
 	"""固定频道配置与旁路副作用（名册 / 缓存 / 回执），返回调用记录。"""
 	monkeypatch.setattr(admin_module, "TRANSIT_CHANNEL", channel)
 	monkeypatch.setattr(admin_module, "PROMOTE_INTERVAL_SECONDS", 0)
+	commands_module.clear_command_menu_cache()
 	seen: dict = {"cache": [], "receipts": [], "store": FakeStore()}
 	monkeypatch.setattr(
 		admin_module, "get_transit_members", lambda: seen["store"])
@@ -416,18 +428,24 @@ def test_unbanned_member_gets_hint(monkeypatch) -> None:
 
 
 def test_manual_admin_add_is_recorded(monkeypatch) -> None:
-	"""别人手动把成员设成管理员：不发提示、不授权，但记进名册。
+	"""别人手动把成员设成管理员：不发提示、不授权，但记进名册并设置专属菜单。
 
 	记下来是为了以后被降权成普通成员时，`/promote` 还能覆盖到他。
 	"""
 	seen = patch(monkeypatch)
+	bot = FakeBot()
 
 	run(admin_module.on_member_joined(
-		make_update(before="member", after="administrator"), FakeContext(FakeBot())))
+		make_update(before="member", after="administrator"), FakeContext(bot)))
 
-	assert seen["cache"] == []
+	assert bot.calls == []
+	assert seen["cache"] == [42]
 	assert seen["receipts"] == []
 	assert seen["store"].members == {"42": "新 管理"}
+	assert bot.command_sets == [{
+		"commands": commands_module.ADMIN_PRIVATE_COMMANDS,
+		"scope": BotCommandScopeChat(chat_id=42),
+	}]
 
 
 def test_admin_removal_is_not_undone(monkeypatch) -> None:

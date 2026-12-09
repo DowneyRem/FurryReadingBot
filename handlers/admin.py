@@ -36,9 +36,11 @@ from telegram.ext import ContextTypes
 
 from config import TRANSIT_CHANNEL
 from handlers.telegram import (
+	clear_admin_commands,
 	clear_membership_cache,
 	promote_to_transit_admin,
 	send_transit_message,
+	set_admin_commands,
 )
 from handlers.telegram.admin import SUPPORTED_CHAT_TYPES, chat_type_name
 from policy.admin import ADMIN_STATUSES, is_admin_status
@@ -246,13 +248,18 @@ async def on_member_joined(
 			change.chat.id, name or "未知")
 		return
 
+	before = _status_name(change.old_chat_member)
 	status = _status_name(change.new_chat_member)
-	# 离开 / 被踢：从名册里删掉，`/promote` 不再尝试给 TA 授权
+	user = change.new_chat_member.user
+	# 离开 / 被踢：从名册里删掉，`/promote` 不再尝试给 TA 授权；
+	# 如果原本是管理员，还要清掉专属私聊菜单，避免残留管理命令。
 	if status in ABSENT_STATUSES:
-		forget_member(change.new_chat_member.user.id)
+		forget_member(user.id)
+		if before in ADMIN_STATUSES and not getattr(user, "is_bot", False):
+			clear_membership_cache(user.id)
+			await clear_admin_commands(context.bot, user.id)
 		return
 
-	user = change.new_chat_member.user
 	if getattr(user, "is_bot", False):
 		logger.info("跳过机器人成员 user=%s：机器人加不了管理员", user.id)
 		return
@@ -260,10 +267,19 @@ async def on_member_joined(
 	# 手动升成管理员也记进名册：以后被降权成普通成员，`/promote` 还能覆盖到他
 	if status in ADMIN_STATUSES:
 		remember_member(user)
+		# administrator → administrator 的权限微调不重复刷菜单
+		if before not in ADMIN_STATUSES:
+			clear_membership_cache(user.id)
+			await set_admin_commands(context.bot, user.id)
 		# 授权本身已有 INFO 日志（这里多半是 /promote 的回推），名册记录降到 DEBUG
 		logger.debug(
 			"中转频道成员 %s（#u%s）已是管理员，记入名册", user_name(user), user.id)
 		return
+
+	# 管理员降权成普通成员：立刻退回普通私聊菜单
+	if before in ADMIN_STATUSES:
+		clear_membership_cache(user.id)
+		await clear_admin_commands(context.bot, user.id)
 
 	if not is_new_member(change, status=status):
 		# 中转频道里的成员变动本来就少，这里用 INFO 方便排查「为什么没发提示」
@@ -454,6 +470,7 @@ async def _promote_target(
 		return
 
 	clear_membership_cache(user_id)
+	await set_admin_commands(context.bot, user_id)
 	notified = False
 	if user_id != str(caller.id):
 		notified = await notify_promoted(context.bot, user_id, caller)
@@ -497,6 +514,7 @@ async def _promote_all(
 		else:
 			ok += 1
 			clear_membership_cache(uid)
+			await set_admin_commands(context.bot, uid)
 			# 发起人自己看汇总就够了，不重复发一条私聊
 			if uid != caller_id and await notify_promoted(context.bot, uid, user):
 				notified += 1

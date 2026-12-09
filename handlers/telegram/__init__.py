@@ -21,6 +21,7 @@ from handlers.telegram.commands import (
 	clear_command_menu_cache,
 	set_admin_commands,
 	setup_bot_commands,
+	sync_private_menu_for_decision,
 	sync_transit_admin_commands,
 	sync_user_commands,
 )
@@ -73,6 +74,7 @@ __all__ = [
 	"SentDocument",
 	"set_admin_commands",
 	"setup_bot_commands",
+	"sync_private_menu_for_decision",
 	"sync_transit_admin_commands",
 	"sync_user_commands",
 	"takedown_author",
