@@ -7,6 +7,7 @@ from pathlib import Path
 from telegram import (
 	BotCommand,
 	BotCommandScopeAllPrivateChats,
+	BotCommandScopeAllGroupChats,
 	LinkPreviewOptions,
 	MenuButtonCommands,
 )
@@ -63,9 +64,9 @@ def setup_logging() -> None:
 
 
 async def post_init(application: Application) -> None:
-	"""启动时设置命令菜单 + 检查中转频道权限。"""
-	# 公开命令菜单（用户输入 / 时看到的）
-	commands = [
+	"""启动时分别设置私聊与群聊命令菜单 + 检查中转频道权限。"""
+	# 1. 私聊菜单（面向普通用户）
+	private_commands = [
 		BotCommand("start", "开始使用"),
 		BotCommand("help", "查看命令"),
 		BotCommand("sponsor", "众筹以及开源地址"),
@@ -73,15 +74,27 @@ async def post_init(application: Application) -> None:
 		BotCommand("furry", "申请收录兽人作者"),
 		BotCommand("black", "作者本人申请下架"),
 	]
-	# 清掉可能覆盖默认菜单的作用域 / 语言残留
-	await application.bot.delete_my_commands(scope=BotCommandScopeAllPrivateChats())
-	await application.bot.delete_my_commands(language_code="zh")
-	await application.bot.delete_my_commands(language_code="en")
 	
-	# 写入默认命令菜单，并确保菜单按钮为命令模式
-	await application.bot.set_my_commands(commands)
-	await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-	logger.info("已设置公开命令菜单：%s", ", ".join(c.command for c in commands))
+	# 2. 群聊菜单（面向群内成员/管理，按需增减）
+	group_commands = [
+		BotCommand("help", "查看帮助"),
+		BotCommand("down", "下载分享指定小说"),
+		BotCommand("sponsor", "众筹以及开源地址"),
+	]
+	
+	# noinspection PyUnresolvedReferences
+	bot: Bot = application.bot
+	# 清掉可能干扰的中英文语言覆盖
+	await bot.delete_my_commands(language_code="zh")
+	await bot.delete_my_commands(language_code="en")
+	
+	# 分别设置私聊和群聊的专属菜单，默认作用域兜底（可选，通常放公开命令）
+	await bot.set_my_commands(private_commands)
+	await bot.set_my_commands(private_commands, scope=BotCommandScopeAllPrivateChats())
+	await bot.set_my_commands(group_commands, scope=BotCommandScopeAllGroupChats())
+	# 私聊左下角菜单按钮保持为命令模式
+	await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+	logger.info("已分别设置私聊与群聊命令菜单")
 	
 	# 原来的中转频道权限自检
 	await check_transit_rights(application)
