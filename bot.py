@@ -4,7 +4,12 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from telegram import BotCommand, LinkPreviewOptions
+from telegram import (
+	BotCommand,
+	BotCommandScopeAllPrivateChats,
+	LinkPreviewOptions,
+	MenuButtonCommands,
+)
 from telegram.constants import ParseMode
 from telegram.ext import (
 	Application,
@@ -68,7 +73,14 @@ async def post_init(application: Application) -> None:
 		BotCommand("furry", "申请收录兽人作者"),
 		BotCommand("black", "作者本人申请下架"),
 	]
+	# 清掉可能覆盖默认菜单的作用域 / 语言残留
+	await application.bot.delete_my_commands(scope=BotCommandScopeAllPrivateChats())
+	await application.bot.delete_my_commands(language_code="zh")
+	await application.bot.delete_my_commands(language_code="en")
+	
+	# 写入默认命令菜单，并确保菜单按钮为命令模式
 	await application.bot.set_my_commands(commands)
+	await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 	logger.info("已设置公开命令菜单：%s", ", ".join(c.command for c in commands))
 	
 	# 原来的中转频道权限自检
