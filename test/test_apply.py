@@ -24,6 +24,8 @@ from services.apply_service import (
 	ApplyInvalidLinkError,
 	ApplySubmission,
 )
+from services.review_service import ReviewResult
+from utils.json import JsonDict
 
 
 AUTHOR_LINK = "https://linpx.ink/pixiv/user/42"
@@ -88,6 +90,16 @@ class FakeUpdate:
 		self.effective_user = FakeUser()
 
 
+class FakeBot:
+	id = 123
+	first_name = "Furry Reading Bot"
+	username = "furry_reading_bot"
+
+
+class FakeContext:
+	bot = FakeBot()
+
+
 class FakeService:
 	def __init__(self, *, inspection=None, submission=None) -> None:
 		self.inspection = inspection
@@ -99,12 +111,16 @@ class FakeService:
 		self.inspected = link
 		return self.inspection
 
-	async def submit(self, link: str, *, user_id, user_name, send_transit=None):
+	async def submit(
+			self, link: str, *, user_id, user_name, send_transit=None,
+			auto_reviewer_id=None, auto_reviewer_name=""):
 		self.submitted = {
 			"link": link,
 			"user_id": user_id,
 			"user_name": user_name,
 			"send_transit": send_transit,
+			"auto_reviewer_id": auto_reviewer_id,
+			"auto_reviewer_name": auto_reviewer_name,
 		}
 		return self.submission
 
@@ -196,6 +212,94 @@ def test_apply_furry_confirm_without_last_name(monkeypatch) -> None:
 
 	assert service.submitted is not None
 	assert service.submitted["user_name"] == "Alice"
+
+
+def test_transit_sender_auto_approved_uses_bot_receipt(monkeypatch) -> None:
+	"""自动通过：中转频道发审核回执，审核人是 Bot，同样用 #u 前缀。"""
+	record = JsonDict(
+		author_id="42", author_name="作者",
+		user_id="1", user_name="Alice", status="approved")
+	review = ReviewResult("approved", "42", "作者", "pending", record)
+	messages: list[str] = []
+
+	async def fake_receipt(context, text, *, reply_markup=None, parse_mode=None):
+		messages.append(text)
+		return True
+
+	async def fail_card(*args, **kwargs):
+		raise AssertionError("自动通过不应再发人工核验卡片")
+
+	monkeypatch.setattr(apply_handler, "send_transit_message", fake_receipt)
+	monkeypatch.setattr(apply_handler, "send_to_transit", fail_card)
+
+	sent = run(apply_handler._transit_sender(object(), FakeContext())(record, review))
+
+	assert sent is True
+	assert len(messages) == 1
+	assert "🐺 #兽人作者申请已通过" in messages[0]
+	assert "👤 审核：Furry Reading Bot（#u123）" in messages[0]
+	assert "🈸 申请：Alice（#u1）" in messages[0]
+
+
+def test_transit_sender_without_review_uses_manual_card(monkeypatch) -> None:
+	"""未命中兽人标签：仍走原有卡片，交给管理员 rfy / rfn。"""
+	record = JsonDict(author_id="42", author_name="作者")
+	cards: list[object] = []
+
+	async def fake_card(update, context, item):
+		cards.append(item)
+		return True
+
+	async def fail_receipt(*args, **kwargs):
+		raise AssertionError("未命中标签不应发自动审核回执")
+
+	monkeypatch.setattr(apply_handler, "send_to_transit", fake_card)
+	monkeypatch.setattr(apply_handler, "send_transit_message", fail_receipt)
+
+	sent = run(apply_handler._transit_sender(object(), FakeContext())(record, None))
+
+	assert sent is True
+	assert cards == [record]
+
+
+def test_apply_furry_confirm_auto_approved(monkeypatch) -> None:
+	"""系列标签命中兽人：提交后直接告知已自动通过，不再让用户等管理员。"""
+	_, captured = patch_handler(
+		monkeypatch,
+		submission=ApplySubmission(
+			status="auto_approved",
+			author_id="42",
+			author_name="作者",
+			link=AUTHOR_LINK,
+			transit_sent=True,
+		),
+	)
+
+	run(apply_handler.apply_furry_confirm(
+		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+
+	assert "已自动通过兽人作者申请" in captured[-1]["text"]
+	assert "#a42" in captured[-1]["text"]
+	assert "现在可以下载、分享该作者的小说了" in captured[-1]["text"]
+	assert "管理员核验后" not in captured[-1]["text"]
+
+
+def test_apply_furry_confirm_auto_approved_reports_transit_failure(monkeypatch) -> None:
+	_, captured = patch_handler(
+		monkeypatch,
+		submission=ApplySubmission(
+			status="auto_approved",
+			author_id="42",
+			author_name="作者",
+			link=AUTHOR_LINK,
+			transit_sent=False,
+		),
+	)
+
+	run(apply_handler.apply_furry_confirm(
+		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+
+	assert "中转频道通知发送失败" in captured[-1]["text"]
 
 
 def test_apply_furry_confirm_pending(monkeypatch) -> None:
