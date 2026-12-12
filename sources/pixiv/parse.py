@@ -130,25 +130,51 @@ def json_to_series(data: dict | JsonDict) -> Series:
 	)
 
 
+def _collect_tags(values: object, *, tags: list[str], seen: set[str]) -> None:
+	"""把一组来源标签（字符串或 `{tag: ...}` 对象）去重后追加到 `tags`。"""
+	if not isinstance(values, list):
+		return
+	for value in values:
+		text = value.get("tag") if isinstance(value, dict) else value
+		text = str(text or "").strip()
+		if text and text not in seen:
+			seen.add(text)
+			tags.append(text)
+
+
 def _series_tags(series: list) -> list[str]:
 	"""`profile/all` 的 `novelSeries[].tags` → 去重后的标签列表（保留首次出现顺序）。
 
-	系列标签是申请自动核验的依据：作者所有系列里任意一个带有兽人标签，
+	系列标签是申请自动核验的第一依据：作者所有系列里任意一个带有兽人标签，
 	就说明这位作者在写兽人小说。这里只做去重，规范名由 `Author.__post_init__`
 	的 `canonicalize_tags()` 统一处理。
 	"""
 	tags: list[str] = []
 	seen: set[str] = set()
 	for item in series:
-		values = item.tags if isinstance(item, dict) else None
-		if not isinstance(values, list):
-			continue
-		for value in values:
-			text = value.get("tag") if isinstance(value, dict) else value
-			text = str(text or "").strip()
-			if text and text not in seen:
-				seen.add(text)
-				tags.append(text)
+		if isinstance(item, dict):
+			_collect_tags(item.tags, tags=tags, seen=seen)
+	return tags
+
+
+def _novel_tags(novels: object, *, limit: int = 3) -> list[str]:
+	"""`works/latest` 的 `novels` → 最后 `limit` 个作品对象的标签（去重）。
+
+	`works/latest` 的 `novels` 是 `{作品 ID: 作品对象}`（按最新顺序），
+	每个对象自带 `tags`。系列标签缺失时用最近几篇作品的标签补充判断；
+	和系列标签一样，这里只去重，规范化交给 `canonicalize_tags()`。
+	"""
+	if isinstance(novels, dict):
+		items = list(novels.values())
+	elif isinstance(novels, list):
+		items = novels
+	else:
+		return []
+	objects = [item for item in items if isinstance(item, dict)]
+	tags: list[str] = []
+	seen: set[str] = set()
+	for item in objects[-limit:]:
+		_collect_tags(item.tags, tags=tags, seen=seen)
 	return tags
 
 
@@ -176,7 +202,8 @@ def json_to_author(
 	series_id = series_ids[0] if series_ids else None
 	series_url = url_series(series_id) if series_id else None
 	series_title = series[0].title if series else None
-	tags = _series_tags(series)
+	# profile/all：系列标签；works/latest：novelSeries 为空，退回最后 3 篇作品标签
+	tags = _series_tags(series) or _novel_tags(works.novels)
 
 	author_id = profile.userId
 	author_url = url_author(author_id)
