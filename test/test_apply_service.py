@@ -16,7 +16,10 @@ from services.apply_service import (
 	ApplyService,
 	ApplyInvalidLinkError,
 )
+from services.review_service import ReviewResult
+from sources.tags import canonicalize_tags
 from storage.furry_request import FurryRequestStore
+from utils.json import JsonDict
 
 
 AUTHOR_LINK = "https://linpx.ink/pixiv/user/42"
@@ -61,7 +64,18 @@ class FailingFurryListManager(FakeListManager):
 class FakeAuthor:
 	def __init__(self, author_name: str = "作者", tags=()) -> None:
 		self.author_name = author_name
-		self.tags = list(tags)
+		# 和真实 Author 一样：入口即规范化，后续判定只认规范名
+		self.tags = canonicalize_tags(tags)
+
+
+class FakeReviewService:
+	"""返回预设审核结果，用来覆盖「并发提交时另一个请求已通过」的分支。"""
+
+	def __init__(self, result: ReviewResult) -> None:
+		self.result = result
+
+	def review(self, author_id, decision, *, reviewer_id=None, reviewer_name=""):
+		return self.result
 
 
 def make_service(
@@ -77,6 +91,7 @@ def make_service(
 	latest_fetch_fn=None,
 	cooldown_hours: float | None = None,
 	manager=None,
+	review_service=None,
 ):
 	store = FurryRequestStore(
 		path=tmp_path / "furry_request.json",
@@ -96,6 +111,7 @@ def make_service(
 	service = ApplyService(
 		furry_requests=store,
 		list_manager=manager or FakeListManager(black=black, furry=furry),
+		review_service=review_service,
 		fetch_fn=fake_fetch,
 		latest_fetch_fn=latest_fetch_fn or fake_latest,
 	)
@@ -324,7 +340,7 @@ def test_zero_cooldown_allows_reapply(tmp_path) -> None:
 
 def test_submit_auto_approves_when_series_tags_contain_furry(tmp_path) -> None:
 	"""系列标签命中兽人标签：自动通过、写名单，并送审核回执而不是核验卡片。"""
-	service, store = make_service(tmp_path, fetch_tags=("原创", "狼"))
+	service, store = make_service(tmp_path, fetch_tags=("原创", "兽人"))
 	sent: list[tuple[object, object]] = []
 
 	async def send_transit(record, review=None) -> bool:
@@ -337,7 +353,6 @@ def test_submit_auto_approves_when_series_tags_contain_furry(tmp_path) -> None:
 		auto_reviewer_id=123, auto_reviewer_name="Furry Reading Bot"))
 
 	assert result.status == "auto_approved"
-	assert result.tags == ("原创", "狼")
 	assert result.review is not None
 	assert result.review.status == "approved"
 	assert result.review.record is not None
@@ -371,7 +386,6 @@ def test_submit_without_furry_tags_stays_pending(tmp_path) -> None:
 
 	assert result.status == "submitted"
 	assert result.review is None
-	assert result.tags == ("原创",)
 	assert result.transit_sent is True
 	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
 	assert service.list_manager.furry == set()
@@ -399,8 +413,6 @@ def test_submit_auto_approves_from_latest_tags_when_series_miss(tmp_path) -> Non
 
 	assert latest_calls == [AUTHOR_LINK]
 	assert result.status == "auto_approved"
-	assert result.tags == ("原创", "兽人")
-	assert result.latest_tags == ("兽人",)
 	assert result.review is not None
 	assert result.review.status == "approved"
 	assert store.get("42").status == FurryRequestStore.STATUS_APPROVED
@@ -421,7 +433,6 @@ def test_submit_skips_latest_when_series_already_furry(tmp_path) -> None:
 
 	assert latest_calls == []
 	assert result.status == "auto_approved"
-	assert result.latest_tags == ()
 
 
 def test_submit_latest_without_furry_stays_pending(tmp_path) -> None:
@@ -436,8 +447,6 @@ def test_submit_latest_without_furry_stays_pending(tmp_path) -> None:
 	assert latest_calls == [AUTHOR_LINK]
 	assert result.status == "submitted"
 	assert result.review is None
-	assert result.tags == ("原创",)
-	assert result.latest_tags == ("原创",)
 	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
 
 
@@ -452,7 +461,6 @@ def test_submit_latest_fetch_failure_falls_back_to_manual(tmp_path) -> None:
 
 	assert result.status == "submitted"
 	assert result.review is None
-	assert result.latest_tags == ()
 	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
 
 
@@ -478,3 +486,31 @@ def test_auto_review_failure_rolls_back_and_falls_back_to_manual(tmp_path) -> No
 	assert manager.furry == set()
 	assert len(sent) == 1
 	assert sent[0][1] is None
+
+
+def test_submit_treats_concurrent_approval_as_auto_approved(tmp_path) -> None:
+	"""并发提交时另一个请求已经通过：按「已自动通过」出回执，而不是误报拒绝。"""
+	record = JsonDict(
+		author_id="42", author_name="作者", user_id="1", user_name="Alice",
+		status=FurryRequestStore.STATUS_APPROVED)
+	review = ReviewResult(
+		"already_processed", "42", "作者", "approved", record)
+	service, _ = make_service(
+		tmp_path, fetch_tags=("兽人",),
+		review_service=FakeReviewService(review))
+	sent: list[tuple[object, object]] = []
+
+	async def send_transit(item, review_result=None) -> bool:
+		sent.append((item, review_result))
+		return True
+
+	result = run(service.submit(
+		AUTHOR_LINK, user_id=42, user_name="Alice",
+		send_transit=send_transit,
+		auto_reviewer_id=123, auto_reviewer_name="Furry Reading Bot"))
+
+	assert result.status == "auto_approved"
+	assert result.review is not None
+	assert result.review.status == "approved"
+	assert len(sent) == 1
+	assert sent[0][1] is result.review

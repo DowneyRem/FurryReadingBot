@@ -9,16 +9,16 @@ Telegram 相关部分留在 handlers：
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Literal
 
 from sources import (
 	fetch as sources_fetch,
 	fetch_author_latest as sources_fetch_author_latest,
 )
+from sources.tags import is_furry
 from policy.author import AuthorPolicy
 from services.review_service import ReviewResult, ReviewService
-from services.tag_service import is_furry_tags
 from storage import ListManager, get_lists
 from storage.furry_request import FurryRequestStore, get_furry_requests
 from utils.json import JsonDict
@@ -27,12 +27,19 @@ from utils.links import get_id
 
 logger = logging.getLogger(__name__)
 
+
+def _author_tags(author: object) -> tuple[str, ...]:
+	"""`Author.tags` → 去空白后的元组；模型构造时已规范化为规范名。"""
+	tags = getattr(author, "tags", ()) or ()
+	return tuple(str(tag) for tag in tags if str(tag).strip())
+
+
 ApplyInspectionStatus = Literal[
 	"needs_confirm", "pending", "cooldown", "blacklisted", "already_furry",
 ]
 ApplySubmissionStatus = Literal[
 	"submitted", "pending", "cooldown", "blacklisted", "already_furry",
-	# 系列标签命中兽人标签：提交时已自动通过并写入兽人作者名单
+	# 标签命中兽人标签：提交时已自动通过并写入兽人作者名单
 	"auto_approved",
 ]
 
@@ -56,10 +63,8 @@ class ApplyInspection:
 	record: JsonDict | None = None
 	# status == "cooldown" 时还要等多少秒（同一作者 1 天只能申请一次）
 	remaining_seconds: float = 0.0
-	# 作者全部系列的标签（去重后的来源写法，模型构造时已规范化为规范名）
+	# 作者全部系列的标签（模型构造时已规范化为规范名）
 	tags: tuple[str, ...] = ()
-	# 系列标签不足以判断时，补充的最新 3 篇作品标签
-	latest_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,16 +79,12 @@ class ApplySubmission:
 	transit_sent: bool = False
 	# status == "cooldown" 时还要等多少秒
 	remaining_seconds: float = 0.0
-	# 自动核验实际使用的标签（系列标签 + 必要时的最新作品标签）
-	tags: tuple[str, ...] = ()
-	# 系列标签未命中时补抓的最新 3 篇作品标签；没走回退时为空
-	latest_tags: tuple[str, ...] = ()
 	# status == "auto_approved" 时有值：自动核验的 ReviewResult
 	review: ReviewResult | None = None
 
 
 # (申请记录, 自动核验结果)。review 为空 = 未命中兽人标签，按原文案发核验卡片；
-# review.status == "approved" = 已自动通过，发审核回执（审核人由 handler 渲染成 Bot）。
+# review 非空 = 已自动通过，发审核回执（审核人由 handler 渲染成 Bot）。
 TransitCallback = Callable[[JsonDict, ReviewResult | None], Awaitable[bool]]
 
 
@@ -180,16 +181,12 @@ class ApplyService:
 		name = str(getattr(author, "author_name", "") or author_id)
 		# Pixiv 的 fetch_author 已经请求过 profile/all，系列标签就在同一个响应里；
 		# 这里直接复用，不额外发一次网络请求。
-		tags = tuple(
-			str(tag) for tag in (getattr(author, "tags", ()) or ())
-			if str(tag).strip()
-		)
 		return ApplyInspection(
 			status="needs_confirm",
 			author_id=author_id,
 			author_name=name,
 			link=link,
-			tags=tags,
+			tags=_author_tags(author),
 		)
 
 
@@ -206,10 +203,7 @@ class ApplyService:
 			return ()
 		if author is None:
 			return ()
-		return tuple(
-			str(tag) for tag in (getattr(author, "tags", ()) or ())
-			if str(tag).strip()
-		)
+		return _author_tags(author)
 
 
 	async def submit(
@@ -224,8 +218,9 @@ class ApplyService:
 	) -> ApplySubmission:
 		"""检查 -> 写入申请记录 -> 自动核验 / 送中转，返回提交结果。
 
-		作者系列标签命中兽人标签时直接调用 `ReviewService` 通过并写名单；
-		未命中（或自动核验失败）时保持 pending，由中转频道管理员人工核验。
+		作者系列标签（不足时再看最近 3 篇作品标签）命中兽人标签时直接调用
+		`ReviewService` 通过并写名单；未命中（或自动核验失败）时保持 pending，
+		由中转频道管理员人工核验。
 		"""
 		inspection = await self.inspect(link)
 		if inspection.status != "needs_confirm":
@@ -278,11 +273,12 @@ class ApplyService:
 		# 最后 3 篇作品的标签。核验与人工审核共用 ReviewService，状态 / 名单 /
 		# 失败回滚行为一致。
 		tags = inspection.tags
-		latest_tags: tuple[str, ...] = ()
-		if not is_furry_tags(tags):
+		matched = is_furry(tags)
+		if not matched:
 			latest_tags = await self._latest_tags(link)
 			if latest_tags:
 				tags = tuple(dict.fromkeys((*tags, *latest_tags)))
+				matched = is_furry(tags)
 			logger.info(
 				"申请 %s 系列标签未命中：series=%s latest=%s",
 				inspection.author_id, list(inspection.tags), list(latest_tags),
@@ -290,7 +286,7 @@ class ApplyService:
 
 		status: ApplySubmissionStatus = "submitted"
 		review: ReviewResult | None = None
-		if is_furry_tags(tags):
+		if matched:
 			try:
 				review = self.review_service.review(
 					inspection.author_id,
@@ -303,16 +299,15 @@ class ApplyService:
 				logger.exception(
 					"申请 %s 自动核验失败，转人工核验", inspection.author_id)
 			else:
-				if review.status == "approved" or (
+				# 并发提交时另一个请求已自动通过：归一成 approved，回执才不会写成拒绝
+				if (
 					review.status == "already_processed"
 					and review.previous_status == FurryRequestStore.STATUS_APPROVED
 				):
+					review = replace(review, status="approved")
+				if review.status == "approved":
 					status = "auto_approved"
-					record = (
-						review.record
-						or self.furry_requests.get(inspection.author_id)
-						or record
-					)
+					record = review.record or record
 				elif review.status == "blacklisted":
 					status = "blacklisted"
 					record = review.record or record
@@ -326,7 +321,9 @@ class ApplyService:
 		# 作者在黑名单时不发（审核结果已经是拒绝，管理员无需再操作）。
 		if send_transit is not None and status in ("submitted", "auto_approved"):
 			try:
-				transit_sent = bool(await send_transit(record, review))
+				# review 只在自动通过时传给 handler：非空即渲染审核回执
+				transit_sent = bool(await send_transit(
+					record, review if status == "auto_approved" else None))
 			except Exception:
 				logger.exception("申请 %s 送中转失败", record.author_id)
 
@@ -337,9 +334,7 @@ class ApplyService:
 			link=link,
 			record=record,
 			transit_sent=transit_sent,
-			tags=tags,
-			latest_tags=latest_tags,
-			review=review,
+			review=review if status == "auto_approved" else None,
 		)
 
 

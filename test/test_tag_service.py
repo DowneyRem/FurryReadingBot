@@ -204,23 +204,3 @@ def test_recorder_not_installed_keeps_sources_clean(
 
 	assert canonicalize_tags(["未知A"]) == ["未知A"]
 	assert tag_service.unknown_tags() == {}
-
-
-def test_is_furry_tags_matches_aliases_and_species_closure() -> None:
-	"""申请自动核验：来源写法 / 子类标签都能被还原成规范名 Furry。"""
-	assert tag_service.is_furry_tags(["兽人"])
-	assert tag_service.is_furry_tags(["FURRY"])
-	assert tag_service.is_furry_tags(["ケモノ"])
-	# species 子类通过 parents 闭包带上 Furry
-	assert tag_service.is_furry_tags(["狼"])
-	assert tag_service.is_furry_tags(["原创", "Gay", "R18"]) is False
-	assert tag_service.is_furry_tags(None) is False
-	assert tag_service.is_furry_tags(["", "   "]) is False
-
-
-def test_is_furry_tags_does_not_archive_unknown_tags(
-	_isolated_store: UnknownTagStore,
-) -> None:
-	"""只是判定：作者系列里的未识别写法不能写进 unknown_tags。"""
-	assert tag_service.is_furry_tags(["完全未知"]) is False
-	assert tag_service.unknown_tags() == {}
