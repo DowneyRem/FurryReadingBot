@@ -12,7 +12,10 @@ import logging
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Literal
 
-from sources import fetch as sources_fetch
+from sources import (
+	fetch as sources_fetch,
+	fetch_author_latest as sources_fetch_author_latest,
+)
 from policy.author import AuthorPolicy
 from services.review_service import ReviewResult, ReviewService
 from services.tag_service import is_furry_tags
@@ -55,6 +58,8 @@ class ApplyInspection:
 	remaining_seconds: float = 0.0
 	# 作者全部系列的标签（去重后的来源写法，模型构造时已规范化为规范名）
 	tags: tuple[str, ...] = ()
+	# 系列标签不足以判断时，补充的最新 3 篇作品标签
+	latest_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,8 +74,10 @@ class ApplySubmission:
 	transit_sent: bool = False
 	# status == "cooldown" 时还要等多少秒
 	remaining_seconds: float = 0.0
-	# 作者全部系列的标签（自动核验依据，便于日志 / 展示排查）
+	# 自动核验实际使用的标签（系列标签 + 必要时的最新作品标签）
 	tags: tuple[str, ...] = ()
+	# 系列标签未命中时补抓的最新 3 篇作品标签；没走回退时为空
+	latest_tags: tuple[str, ...] = ()
 	# status == "auto_approved" 时有值：自动核验的 ReviewResult
 	review: ReviewResult | None = None
 
@@ -91,12 +98,14 @@ class ApplyService:
 		policy: AuthorPolicy | None = None,
 		review_service: ReviewService | None = None,
 		fetch_fn: Callable[[str], Awaitable[object]] | None = None,
+		latest_fetch_fn: Callable[[str], Awaitable[object | None]] | None = None,
 	) -> None:
 		self._furry_requests = furry_requests
 		self._list_manager = list_manager
 		self._policy = policy
 		self._review_service = review_service
 		self._fetch = fetch_fn or sources_fetch
+		self._fetch_latest = latest_fetch_fn or sources_fetch_author_latest
 
 
 	@property
@@ -184,6 +193,25 @@ class ApplyService:
 		)
 
 
+	async def _latest_tags(self, link: str) -> tuple[str, ...]:
+		"""系列标签未命中时，补抓作者最新作品标签；失败按空处理，转人工。
+
+		Pixiv 的 `works/latest` 解析后放在 `Author.tags`（最后 3 篇作品的标签）；
+		没有该接口的来源返回 None，不额外请求。
+		"""
+		try:
+			author = await self._fetch_latest(link)
+		except Exception:
+			logger.warning("申请 %s 获取最新作品失败，转人工核验", link, exc_info=True)
+			return ()
+		if author is None:
+			return ()
+		return tuple(
+			str(tag) for tag in (getattr(author, "tags", ()) or ())
+			if str(tag).strip()
+		)
+
+
 	async def submit(
 		self,
 		link: str,
@@ -246,11 +274,23 @@ class ApplyService:
 			record.author_name, record.author_id, record.count, record.user_id,
 		)
 
-		# 自动核验：标签来自 profile/all 的 novelSeries，不额外请求网络。
-		# 核验与人工审核共用 ReviewService，状态 / 名单 / 失败回滚行为一致。
+		# 自动核验：先看 profile/all 的 novelSeries；未命中再补抓 works/latest
+		# 最后 3 篇作品的标签。核验与人工审核共用 ReviewService，状态 / 名单 /
+		# 失败回滚行为一致。
+		tags = inspection.tags
+		latest_tags: tuple[str, ...] = ()
+		if not is_furry_tags(tags):
+			latest_tags = await self._latest_tags(link)
+			if latest_tags:
+				tags = tuple(dict.fromkeys((*tags, *latest_tags)))
+			logger.info(
+				"申请 %s 系列标签未命中：series=%s latest=%s",
+				inspection.author_id, list(inspection.tags), list(latest_tags),
+			)
+
 		status: ApplySubmissionStatus = "submitted"
 		review: ReviewResult | None = None
-		if is_furry_tags(inspection.tags):
+		if is_furry_tags(tags):
 			try:
 				review = self.review_service.review(
 					inspection.author_id,
@@ -278,7 +318,7 @@ class ApplyService:
 					record = review.record or record
 				logger.info(
 					"申请 %s 自动核验：tags=%s result=%s",
-					inspection.author_id, list(inspection.tags), review.status,
+					inspection.author_id, list(tags), review.status,
 				)
 
 		transit_sent = False
@@ -297,7 +337,8 @@ class ApplyService:
 			link=link,
 			record=record,
 			transit_sent=transit_sent,
-			tags=inspection.tags,
+			tags=tags,
+			latest_tags=latest_tags,
 			review=review,
 		)
 
