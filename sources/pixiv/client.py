@@ -36,11 +36,11 @@ from sources.pixiv.errors import (
 	PixivRateLimitError,
 )
 from sources.pixiv.urls import (
-	url_author_works_all,
 	url_novel_data,
 	url_series_data,
 	url_series_novels_title,
 	url_user_data,
+	url_user_works_all,
 	url_user_works_latest,
 )
 from utils.json import JsonDict
@@ -625,11 +625,10 @@ class PixivClient:
 	async def get_author_works(self, user_id: str | int) -> JsonDict:
 		"""作者全部作品 ID + 全部系列对象（`novels` / `novelSeries`）。
 
-		`url_author_works_all()` 是 `url_user_works_all()` 的别名，指向
-		`/ajax/user/{id}/profile/all`：申请自动核验取的 `novelSeries[].tags`
-		就是这份响应，不需要再发第二次请求。
+		`/ajax/user/{id}/profile/all` 的响应自带 `novelSeries[].tags`，
+		申请自动核验直接复用这份数据，不需要再发第二次请求。
 		"""
-		body = await self._get(url_author_works_all(user_id))
+		body = await self._get(url_user_works_all(user_id))
 		if not body or body.error:
 			raise PixivNotFoundError(f"Pixiv 上不存在作者 {user_id}")
 		return body

@@ -160,16 +160,11 @@ def _series_tags(series: list) -> list[str]:
 def _novel_tags(novels: object, *, limit: int = 3) -> list[str]:
 	"""`works/latest` 的 `novels` → 最后 `limit` 个作品对象的标签（去重）。
 
-	`works/latest` 的 `novels` 是 `{作品 ID: 作品对象}`（按最新顺序），
-	每个对象自带 `tags`。系列标签缺失时用最近几篇作品的标签补充判断；
+	`works/latest` 的 `novels` 是 `{作品 ID: 作品对象}`：早期作品的值是 `null`，
+	只有最近几篇带 `tags` 对象。系列标签缺失时用它们的标签补充判断；
 	和系列标签一样，这里只去重，规范化交给 `canonicalize_tags()`。
 	"""
-	if isinstance(novels, dict):
-		items = list(novels.values())
-	elif isinstance(novels, list):
-		items = novels
-	else:
-		return []
+	items = novels.values() if isinstance(novels, dict) else ()
 	objects = [item for item in items if isinstance(item, dict)]
 	tags: list[str] = []
 	seen: set[str] = set()
