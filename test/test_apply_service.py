@@ -72,6 +72,9 @@ def make_service(
 	fetch_name: str = "作者",
 	fetch_tags=(),
 	fetch_calls: list[str] | None = None,
+	latest_tags=(),
+	latest_calls: list[str] | None = None,
+	latest_fetch_fn=None,
 	cooldown_hours: float | None = None,
 	manager=None,
 ):
@@ -85,10 +88,16 @@ def make_service(
 			fetch_calls.append(link)
 		return FakeAuthor(fetch_name, fetch_tags)
 
+	async def fake_latest(link: str) -> FakeAuthor:
+		if latest_calls is not None:
+			latest_calls.append(link)
+		return FakeAuthor(fetch_name, latest_tags)
+
 	service = ApplyService(
 		furry_requests=store,
 		list_manager=manager or FakeListManager(black=black, furry=furry),
 		fetch_fn=fake_fetch,
+		latest_fetch_fn=latest_fetch_fn or fake_latest,
 	)
 	return service, store
 
@@ -369,6 +378,82 @@ def test_submit_without_furry_tags_stays_pending(tmp_path) -> None:
 	# review=None 表示走原有「🐺 #兽人作者申请」核验卡片
 	assert len(sent) == 1
 	assert sent[0][1] is None
+
+
+def test_submit_auto_approves_from_latest_tags_when_series_miss(tmp_path) -> None:
+	"""系列标签未命中：再取最新 3 篇作品标签，命中兽人同样自动通过。"""
+	latest_calls: list[str] = []
+	service, store = make_service(
+		tmp_path, fetch_tags=("原创",), latest_tags=("兽人",),
+		latest_calls=latest_calls)
+	sent: list[tuple[object, object]] = []
+
+	async def send_transit(record, review=None) -> bool:
+		sent.append((record, review))
+		return True
+
+	result = run(service.submit(
+		AUTHOR_LINK, user_id=42, user_name="Alice",
+		send_transit=send_transit,
+		auto_reviewer_id=123, auto_reviewer_name="Furry Reading Bot"))
+
+	assert latest_calls == [AUTHOR_LINK]
+	assert result.status == "auto_approved"
+	assert result.tags == ("原创", "兽人")
+	assert result.latest_tags == ("兽人",)
+	assert result.review is not None
+	assert result.review.status == "approved"
+	assert store.get("42").status == FurryRequestStore.STATUS_APPROVED
+	assert service.list_manager.furry == {"42"}
+	assert len(sent) == 1
+	assert sent[0][1] is result.review
+
+
+def test_submit_skips_latest_when_series_already_furry(tmp_path) -> None:
+	"""系列标签已经命中兽人：不再请求 works/latest。"""
+	latest_calls: list[str] = []
+	service, _ = make_service(
+		tmp_path, fetch_tags=("兽人",), latest_calls=latest_calls)
+
+	result = run(service.submit(
+		AUTHOR_LINK, user_id=42, user_name="Alice",
+		auto_reviewer_id=123, auto_reviewer_name="Furry Reading Bot"))
+
+	assert latest_calls == []
+	assert result.status == "auto_approved"
+	assert result.latest_tags == ()
+
+
+def test_submit_latest_without_furry_stays_pending(tmp_path) -> None:
+	"""系列 + 最新作品标签都没有命中兽人：仍交给管理员人工核验。"""
+	latest_calls: list[str] = []
+	service, store = make_service(
+		tmp_path, fetch_tags=(), latest_tags=("原创",),
+		latest_calls=latest_calls)
+
+	result = run(service.submit(AUTHOR_LINK, user_id=42, user_name="Alice"))
+
+	assert latest_calls == [AUTHOR_LINK]
+	assert result.status == "submitted"
+	assert result.review is None
+	assert result.tags == ("原创",)
+	assert result.latest_tags == ("原创",)
+	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
+
+
+def test_submit_latest_fetch_failure_falls_back_to_manual(tmp_path) -> None:
+	"""works/latest 请求失败：只记日志，申请转人工，不阻断提交。"""
+	async def boom(link: str):
+		raise RuntimeError("latest boom")
+
+	service, store = make_service(tmp_path, latest_fetch_fn=boom)
+
+	result = run(service.submit(AUTHOR_LINK, user_id=42, user_name="Alice"))
+
+	assert result.status == "submitted"
+	assert result.review is None
+	assert result.latest_tags == ()
+	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
 
 
 def test_auto_review_failure_rolls_back_and_falls_back_to_manual(tmp_path) -> None:
