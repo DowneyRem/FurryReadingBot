@@ -130,6 +130,28 @@ def json_to_series(data: dict | JsonDict) -> Series:
 	)
 
 
+def _series_tags(series: list) -> list[str]:
+	"""`profile/all` 的 `novelSeries[].tags` → 去重后的标签列表（保留首次出现顺序）。
+
+	系列标签是申请自动核验的依据：作者所有系列里任意一个带有兽人标签，
+	就说明这位作者在写兽人小说。这里只做去重，规范名由 `Author.__post_init__`
+	的 `canonicalize_tags()` 统一处理。
+	"""
+	tags: list[str] = []
+	seen: set[str] = set()
+	for item in series:
+		values = item.tags if isinstance(item, dict) else None
+		if not isinstance(values, list):
+			continue
+		for value in values:
+			text = value.get("tag") if isinstance(value, dict) else value
+			text = str(text or "").strip()
+			if text and text not in seen:
+				seen.add(text)
+				tags.append(text)
+	return tags
+
+
 def json_to_author(
 	profile: dict | JsonDict,
 	works: dict | JsonDict | None = None,
@@ -154,6 +176,7 @@ def json_to_author(
 	series_id = series_ids[0] if series_ids else None
 	series_url = url_series(series_id) if series_id else None
 	series_title = series[0].title if series else None
+	tags = _series_tags(series)
 
 	author_id = profile.userId
 	author_url = url_author(author_id)
@@ -177,6 +200,7 @@ def json_to_author(
 
 		comment=comment,
 		image_url=image_url,
+		tags=tags,
 		novel_ids=novel_ids,
 		series_ids=series_ids,
 
