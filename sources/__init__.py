@@ -38,6 +38,19 @@ async def fetch(link: str) -> Novel | Series | Author:
 		return await source.fetch_author(link)
 
 
+async def fetch_author_latest(link: str) -> Author | None:
+	"""作者资料 + 最新作品摘要；来源没有这个可选接口时返回 None。
+
+	目前只有 Pixiv 实现（`works/latest`），供申请自动核验在系列标签不足时
+	再取最近几篇作品的标签。Linpx 等没有该接口的来源直接跳过，交给人工核验。
+	"""
+	source = _require_source(link)
+	fetcher = getattr(source, "fetch_author_latest", None)
+	if fetcher is None:
+		return None
+	return await fetcher(link)
+
+
 async def resolve_link(link: str, kind: str) -> str:
 	"""按动作需要的类型归一链接：单篇要系列时换成系列，系列要单篇时换成首章。"""
 	source = _require_source(link)
