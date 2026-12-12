@@ -1,0 +1,16 @@
+[Unit]
+Description=FurryReadingBot Linpx Sync
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/FurryReadingBot
+# Linpx 抓取最坏约 90 秒（30 秒超时 × 3 次重试），之后还要等 git 锁并 pull / push；
+# 比 sync_data 的 180 秒放宽，避免网络慢时被 systemd 提前杀掉。
+TimeoutStartSec=600
+ExecStart=/bin/bash /root/FurryReadingBot/script/sync_linpx.sh
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

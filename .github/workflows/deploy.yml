@@ -96,16 +96,20 @@ jobs:
             fi
             python3 deploy/write_env.py
 
-            # 5. 安装 / 更新 systemd 服务（机器人 + 数据同步）
+            # 5. 安装 / 更新 systemd 服务（机器人 + 每小时数据同步 + 每天 Linpx 同步）
             cp deploy/furryreadingbot.service /etc/systemd/system/furryreadingbot.service
             cp deploy/furryreadingbot-sync.service /etc/systemd/system/furryreadingbot-sync.service
             cp deploy/furryreadingbot-sync.timer /etc/systemd/system/furryreadingbot-sync.timer
+            cp deploy/furryreadingbot-linpx-sync.service /etc/systemd/system/furryreadingbot-linpx-sync.service
+            cp deploy/furryreadingbot-linpx-sync.timer /etc/systemd/system/furryreadingbot-linpx-sync.timer
 
             systemctl daemon-reload
             systemctl enable furryreadingbot
             systemctl restart furryreadingbot
             systemctl enable furryreadingbot-sync.timer
             systemctl restart furryreadingbot-sync.timer
+            systemctl enable furryreadingbot-linpx-sync.timer
+            systemctl restart furryreadingbot-linpx-sync.timer
 
             # 6. 启动校验
             sleep 5
