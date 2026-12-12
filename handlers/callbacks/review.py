@@ -101,7 +101,10 @@ def _author_id_from_data(data: str) -> str:
 
 
 def receipt_text(result: ReviewResult, user) -> str:
-	"""核验回执：申请通过 / 拒绝都留一条同样的卡片在中转频道。"""
+	"""核验回执：申请通过 / 拒绝都留一条同样的卡片在中转频道。
+
+	审核人统一渲染成 `#u{id}`：人工审核是用户 ID，自动核验是 Bot ID。
+	"""
 	text = []
 	if result.status == "approved":
 		text.append(f"🐺 #兽人作者申请已通过")
@@ -116,7 +119,8 @@ def receipt_text(result: ReviewResult, user) -> str:
 	record = result.record
 	if record is not None:
 		text.append(f"🈸 申请：{record.user_name}（#u{record.user_id}）")
-	user_name = f"{user.first_name} {user.last_name if user.last_name else ''}".strip()
+	last_name = getattr(user, "last_name", None)
+	user_name = f"{user.first_name} {last_name if last_name else ''}".strip()
 	text.append(f"👤 审核：{user_name}（#u{user.id}）")
 	return "\n".join(text)
 
