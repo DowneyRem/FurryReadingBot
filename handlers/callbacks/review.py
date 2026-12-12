@@ -119,8 +119,8 @@ def receipt_text(result: ReviewResult, user) -> str:
 	record = result.record
 	if record is not None:
 		text.append(f"🈸 申请：{record.user_name}（#u{record.user_id}）")
-	last_name = getattr(user, "last_name", None)
-	user_name = f"{user.first_name} {last_name if last_name else ''}".strip()
+	last_name = getattr(user, "last_name", "") or ""
+	user_name = f"{user.first_name} {last_name}".strip()
 	text.append(f"👤 审核：{user_name}（#u{user.id}）")
 	return "\n".join(text)
 

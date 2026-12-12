@@ -154,7 +154,7 @@ def test_apply_furry_shows_notice(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry(
-		FakeUpdate(), object(), data=f"af;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"af;{AUTHOR_LINK}"))
 
 	assert service.inspected == AUTHOR_LINK
 	assert captured[0]["text"] == apply_notice("作者", "42")
@@ -168,7 +168,7 @@ def test_apply_furry_pending(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry(
-		FakeUpdate(), object(), data=f"af;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"af;{AUTHOR_LINK}"))
 
 	assert "已在审核中" in captured[0]["text"]
 	assert captured[0]["markup"] is None
@@ -181,7 +181,7 @@ def test_apply_furry_blacklisted(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry(
-		FakeUpdate(), object(), data=f"af;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"af;{AUTHOR_LINK}"))
 
 	assert "禁止" in captured[0]["text"]
 	assert captured[0]["markup"] is None
@@ -191,7 +191,7 @@ def test_apply_furry_confirm_submits(monkeypatch) -> None:
 	service, captured = patch_handler(monkeypatch)
 
 	run(apply_handler.apply_furry_confirm(
-		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"afy;{AUTHOR_LINK}"))
 
 	assert captured[0]["text"] == "正在提交申请，请稍候……"
 	assert "已提交" in captured[-1]["text"]
@@ -208,7 +208,7 @@ def test_apply_furry_confirm_without_last_name(monkeypatch) -> None:
 	update.effective_user = NoLastNameUser()
 
 	run(apply_handler.apply_furry_confirm(
-		update, object(), data=f"afy;{AUTHOR_LINK}"))
+		update, FakeContext(), data=f"afy;{AUTHOR_LINK}"))
 
 	assert service.submitted is not None
 	assert service.submitted["user_name"] == "Alice"
@@ -276,7 +276,7 @@ def test_apply_furry_confirm_auto_approved(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry_confirm(
-		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"afy;{AUTHOR_LINK}"))
 
 	assert "已自动通过兽人作者申请" in captured[-1]["text"]
 	assert "#a42" in captured[-1]["text"]
@@ -297,7 +297,7 @@ def test_apply_furry_confirm_auto_approved_reports_transit_failure(monkeypatch) 
 	)
 
 	run(apply_handler.apply_furry_confirm(
-		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"afy;{AUTHOR_LINK}"))
 
 	assert "中转频道通知发送失败" in captured[-1]["text"]
 
@@ -314,7 +314,7 @@ def test_apply_furry_confirm_pending(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry_confirm(
-		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"afy;{AUTHOR_LINK}"))
 
 	assert service.submitted is not None
 	assert "请勿重复提交" in captured[-1]["text"]
@@ -324,7 +324,7 @@ def test_apply_furry_confirm_invalid_data(monkeypatch) -> None:
 	service, captured = patch_handler(monkeypatch)
 
 	run(apply_handler.apply_furry_confirm(
-		FakeUpdate(), object(), data="afy;"))
+		FakeUpdate(), FakeContext(), data="afy;"))
 
 	assert "无法从链接中解析作者 ID" in captured[0]["text"]
 	assert service.submitted is None
@@ -339,7 +339,7 @@ def test_apply_furry_cooldown(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry(
-		FakeUpdate(), object(), data=f"af;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"af;{AUTHOR_LINK}"))
 
 	assert "1 天内只能申请一次" in captured[0]["text"]
 	assert "1 小时后可再次申请" in captured[0]["text"]
@@ -360,7 +360,7 @@ def test_apply_furry_confirm_cooldown(monkeypatch) -> None:
 	)
 
 	run(apply_handler.apply_furry_confirm(
-		FakeUpdate(), object(), data=f"afy;{AUTHOR_LINK}"))
+		FakeUpdate(), FakeContext(), data=f"afy;{AUTHOR_LINK}"))
 
 	assert "1 天内只能申请一次" in captured[-1]["text"]
 	assert "已提交" not in captured[-1]["text"]

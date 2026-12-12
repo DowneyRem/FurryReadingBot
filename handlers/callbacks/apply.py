@@ -14,7 +14,12 @@ from telegram.ext import ContextTypes
 from handlers.callbacks.review import receipt_text
 from handlers.telegram import reply, send_to_transit, send_transit_message
 from keyboards import confirm_furry_keyboard
-from services import ApplyInvalidLinkError, ApplyService
+from services import (
+	ApplyInvalidLinkError,
+	ApplyService,
+	ReviewResult,
+)
+from utils.json import JsonDict
 from utils.time import format_remaining
 
 
@@ -61,14 +66,9 @@ def _blocked_text(status: str, author_name: str) -> str:
 
 def _transit_sender(update: Update, context: ContextTypes.DEFAULT_TYPE):
 	"""送中转：自动通过发审核回执，未命中发原有核验卡片。"""
-	async def send(record, review=None) -> bool:
-		approved = review is not None and (
-			review.status == "approved"
-			# 并发提交时另一个请求已经自动通过：同样按回执处理
-			or (review.status == "already_processed"
-				and review.previous_status == "approved")
-		)
-		if approved:
+	async def send(
+		record: JsonDict, review: ReviewResult | None = None) -> bool:
+		if review is not None:
 			return await send_transit_message(
 				context,
 				receipt_text(review, context.bot),
@@ -142,12 +142,7 @@ async def apply_furry_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 	await edit_or_reply(update, context, "正在提交申请，请稍候……")
 
-	bot = getattr(context, "bot", None)
-	bot_name = str(
-		getattr(bot, "first_name", "")
-		or getattr(bot, "username", "")
-		or "Furry Reading Bot"
-	)
+	bot = context.bot
 	try:
 		user_name = f"{user.first_name} {user.last_name if user.last_name else ''}".strip()
 		result = await ApplyService().submit(
@@ -156,8 +151,8 @@ async def apply_furry_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE
 			user_name=user_name,
 			send_transit=_transit_sender(update, context),
 			# 自动通过时写入审核日志 / 回执：审核人就是 Bot 自己
-			auto_reviewer_id=getattr(bot, "id", None),
-			auto_reviewer_name=bot_name,
+			auto_reviewer_id=bot.id,
+			auto_reviewer_name=bot.first_name,
 		)
 	except ApplyInvalidLinkError:
 		await edit_or_reply(update, context, "无法从链接中解析作者 ID。")
