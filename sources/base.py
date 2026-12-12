@@ -219,3 +219,7 @@ class NovelSource(ABC):
 	@abstractmethod
 	async def fetch_author(self, link: str) -> Author:
 		"""拉取作者并解析为 Author """
+
+	async def fetch_author_latest(self, link: str) -> Author | None:
+		"""可选能力：作者资料 + 最新作品摘要；来源不支持时返回 None。"""
+		return None
