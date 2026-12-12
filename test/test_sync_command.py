@@ -68,16 +68,23 @@ class FakeContext:
 
 
 class FakeService:
-	"""记录被调用次数与 import_author：非管理员时不该有任何同步动作。"""
+	"""记录被调用次数与参数：非管理员时不该有任何同步动作。"""
 
 	def __init__(self, result: SyncResult) -> None:
 		self._result = result
 		self.calls = 0
 		self.import_author: bool | None = None
+		self.refresh_linpx: bool | None = None
 
-	async def sync(self, *, import_author: bool = False) -> SyncResult:
+	async def sync(
+		self,
+		*,
+		import_author: bool = False,
+		refresh_linpx: bool = False,
+	) -> SyncResult:
 		self.calls += 1
 		self.import_author = import_author
+		self.refresh_linpx = refresh_linpx
 		return self._result
 
 
@@ -122,6 +129,7 @@ def test_sync_command_defaults_to_data(monkeypatch) -> None:
 
 	notice = update.effective_message.replies[0][0]
 	assert service.import_author is False
+	assert service.refresh_linpx is False
 	assert "Linpx" not in notice
 	assert "运营数据" in notice
 
@@ -139,6 +147,7 @@ def test_sync_command_mode_is_case_insensitive(
 	run(sync_command(update, FakeContext(arg)))
 
 	assert service.import_author == expected
+	assert service.refresh_linpx == expected
 	assert ("Linpx" in update.effective_message.replies[0][0]) == expected
 
 
@@ -252,7 +261,7 @@ def test_sync_command_denies_when_status_unknown(monkeypatch) -> None:
 
 
 def test_sync_command_merges_linpx_authors(monkeypatch) -> None:
-	"""`/sync linpx` 会要求先合并推荐作者，并把新增数写进回复。"""
+	"""`/sync linpx` 会强制抓最新推荐作者，并把新增数写进回复。"""
 	linpx = ImportAuthorResult(
 		True, total=10, skipped=7,
 		new_authors=(("1", "甲"), ("2", "乙"), ("3", "丙")))
@@ -264,6 +273,7 @@ def test_sync_command_merges_linpx_authors(monkeypatch) -> None:
 
 	text, _ = update.effective_message.notice.edits[-1]
 	assert service.import_author is True
+	assert service.refresh_linpx is True
 	assert "共 10 个" in text
 	assert "新增 3 个" in text
 
