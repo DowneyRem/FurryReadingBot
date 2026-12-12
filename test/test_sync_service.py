@@ -215,6 +215,29 @@ def test_sync_pushes_when_linpx_fails(monkeypatch) -> None:
 	assert result.linpx.ok is False
 
 
+def test_sync_refresh_linpx_bypasses_fetch_cache(monkeypatch) -> None:
+	"""定时任务（refresh_linpx=True）强制直连，不吃 24 小时请求缓存。"""
+	calls: list[bool] = []
+
+	async def fake_import(*, use_cache=True):
+		calls.append(use_cache)
+		return ImportAuthorResult(True, total=1, new_authors=(("1", "甲"),))
+
+	async def fake_run(path, *, timeout):
+		return 0, "数据同步到私有仓库成功！"
+
+	patch_importer(monkeypatch, fake_import)
+	patch_runner(monkeypatch, fake_run)
+
+	result = run(SyncDataService(HERE).sync(
+		import_author=True, refresh_linpx=True))
+
+	assert calls == [False]
+	assert result.ok is True
+	assert result.linpx is not None
+	assert result.linpx.added == 1
+
+
 class FakeProcess:
 	def __init__(self, *, output: bytes = b"", returncode: int = 0, hang: bool = False) -> None:
 		self._output = output

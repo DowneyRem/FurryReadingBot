@@ -5,8 +5,8 @@
   → 过滤（已收录 / 黑名单跳过）→ `AuthorListStore.add_many()` 落盘
   → `services/sync_service.py` 再执行 git 提交。
 
-这是唯一的推荐作者入口：服务器定时任务只调 `script/sync_data.sh`，不经过这里，
-所以自动同步不会联网，也不会碰名单。
+这是推荐作者的统一入口：Bot 的 `/sync linpx` 与服务器每天执行的
+`script/sync_linpx.py` 都走这里；`script/sync_data.sh` 本身不联网、也不碰名单。
 
 分层说明：**抓取在 `sources/`，落盘在 `storage/`，这里只排顺序。**
 所以本模块不 import `infra.http`、不拼 URL / headers。
@@ -91,10 +91,22 @@ def merge_authors(data: list, lists: ListManager | None = None) -> ImportAuthorR
 	)
 
 
-async def import_authors(lists: ListManager | None = None) -> ImportAuthorResult:
-	"""在线拉取推荐作者并合并；网络异常返回失败结果，不抛异常。"""
+async def import_authors(
+	lists: ListManager | None = None,
+	*,
+	use_cache: bool | None = None,
+) -> ImportAuthorResult:
+	"""在线拉取推荐作者并合并；网络异常返回失败结果，不抛异常。
+
+	`use_cache=None` 沿用 `get_json` 的 24 小时请求缓存；传 False 时强制直连，
+	供每天定时任务拿到 Linpx 最新推荐（见 `script/sync_linpx.py`）。
+	"""
 	try:
-		data = await get_fav_users()
+		data = (
+			await get_fav_users()
+			if use_cache is None
+			else await get_fav_users(use_cache=use_cache)
+		)
 	except LinpxNetworkError as exc:
 		logger.warning("拉取 Linpx 推荐作者失败：%s", exc)
 		return ImportAuthorResult(False, error=FETCH_ERROR)

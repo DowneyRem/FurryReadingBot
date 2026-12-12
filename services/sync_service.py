@@ -6,8 +6,9 @@
   - 本模块只负责选脚本、限时、收集输出，并把结果翻译成 handler 能用的结构。
 
 `/sync` 会传 `import_author=True`：先抓 Linpx 推荐作者合并进兽人作者名单，
-再跑脚本提交；服务器定时任务直接调脚本（`script/sync_data.sh`），不经过这里，
-所以自动同步不会联网抓推荐作者。
+再跑脚本提交；服务器每天执行的 `script/sync_linpx.py` 也复用这里
+（`import_author=True, refresh_linpx=True`，强制绕过请求缓存拿当天最新推荐）。
+只提交运营数据的定时任务仍直接调 `script/sync_data.sh`，不经过这里、不联网。
 
 平台差异只在「脚本」和「解释器」两处：
   - Linux：`script/sync_data.sh` + `/bin/bash`（服务器上的定时任务也用它）；
@@ -158,12 +159,21 @@ class SyncDataService:
 	def script(self) -> Path:
 		return self._script or SYNC_SCRIPT
 
-	async def sync(self, *, import_author: bool = False) -> SyncResult:
+	async def sync(
+		self,
+		*,
+		import_author: bool = False,
+		refresh_linpx: bool = False,
+	) -> SyncResult:
 		"""跑一次同步脚本；失败、超时、脚本缺失都返回结果而不是抛异常。
 
 		`import_author=True` 时先把 Linpx 推荐作者合并进兽人作者名单，再提交。
 		推荐作者抓取失败不阻止提交：本地已有的运营数据仍然要上传，
 		失败原因放在 `result.linpx` 里让 handler 提示。
+
+		`refresh_linpx=True` 只和 `import_author=True` 一起生效：跳过 24 小时
+		请求缓存，强制拉取 Linpx 最新推荐。定时任务 `script/sync_linpx.py`
+		用这个开关；Bot 里的 `/sync linpx` 保持默认的缓存策略。
 		"""
 		path = self.script
 		if not path.is_file():
@@ -172,7 +182,13 @@ class SyncDataService:
 
 		async with _lock():
 			# 与脚本共用同一把锁：连点 /sync 时排队执行，顺序固定为「先合并名单，再提交」
-			linpx = await import_authors() if import_author else None
+			linpx = None
+			if import_author:
+				linpx = (
+					await import_authors(use_cache=False)
+					if refresh_linpx
+					else await import_authors()
+				)
 			try:
 				code, output = await run_script(path, timeout=self._timeout)
 			except SyncTimeoutError as exc:

@@ -94,6 +94,22 @@ def test_import_merges_fetched_authors(tmp_path, monkeypatch) -> None:
 	assert mgr.is_furryauthor("7")
 
 
+def test_import_can_bypass_fetch_cache(tmp_path, monkeypatch) -> None:
+	"""每天定时任务要拿最新推荐，不能被 24 小时请求缓存挡住。"""
+	calls: list[bool] = []
+
+	async def fake_get_fav_users(*, use_cache=True):
+		calls.append(use_cache)
+		return [{"id": 8, "name": "丁"}]
+
+	monkeypatch.setattr(import_author_service, "get_fav_users", fake_get_fav_users)
+
+	result = run(import_authors(ListManager(tmp_path), use_cache=False))
+
+	assert calls == [False]
+	assert (result.ok, result.total, result.added) == (True, 1, 1)
+
+
 def test_import_reports_network_failure(tmp_path, monkeypatch) -> None:
 	async def fake_get_fav_users():
 		raise LinpxNetworkError("Linpx 暂时无法访问")
@@ -124,6 +140,20 @@ def test_client_get_fav_users_returns_json_list(monkeypatch) -> None:
 	assert captured["headers"]
 	assert data == [{"id": 1, "name": "甲"}]
 	assert data[0].id == 1  # 已转成 JsonDict
+
+
+def test_client_get_fav_users_can_bypass_cache(monkeypatch) -> None:
+	"""显式 use_cache=False 会传给 get_json，供定时任务强制直连。"""
+	captured: dict = {}
+
+	async def fake_get_json(url, headers=None, **kwargs):
+		captured.update(kwargs)
+		return []
+
+	monkeypatch.setattr(client, "get_json", fake_get_json)
+
+	assert run(client.get_fav_users(use_cache=False)) == []
+	assert captured["use_cache"] is False
 
 
 def test_client_get_fav_users_404_is_empty(monkeypatch) -> None:
