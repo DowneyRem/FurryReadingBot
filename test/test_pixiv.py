@@ -338,6 +338,37 @@ def test_fetch_author_latest_uses_works_latest() -> None:
 	assert client.calls == [("author", AUTHOR_ID), ("works_latest", AUTHOR_ID)]
 
 
+def test_fetch_author_latest_uses_last_three_novel_tags() -> None:
+	"""系列标签判断不了时：取 works/latest 最后 3 篇作品对象的标签。"""
+	src, client = _source()
+	client.latest_works = _envelope(_latest_works_body(novels={
+		"1001": {"id": "1001", "title": "更早", "tags": ["旧标签"]},
+		"1002": {"id": "1002", "title": "第三新", "tags": ["原创"]},
+		"1003": {"id": "1003", "title": "第二新", "tags": ["兽人"]},
+		"1004": {"id": "1004", "title": "最新", "tags": [{"tag": "Gay"}]},
+	}))
+
+	author = run(src.fetch_author_latest(AUTHOR_LINK))
+
+	# 只取最后 3 个对象（1002/1003/1004），更早的「旧标签」不参与判断
+	assert author.tags == ["Gay", "Furry", "原创"]
+	assert "旧标签" not in author.tags
+
+
+def test_json_to_author_latest_skips_missing_novel_tags() -> None:
+	"""最新作品没有 tags / tags 不是列表时跳过，不影响作者解析。"""
+	author = json_to_author(
+		_envelope(_profile_body()),
+		_envelope(_latest_works_body(novels={
+			"1002": {"id": "1002", "title": "无标签"},
+			"1003": {"id": "1003", "title": "异常", "tags": "兽人"},
+			"1004": {"id": "1004", "title": "正常", "tags": ["兽人"]},
+		})),
+	)
+
+	assert author.tags == ["Furry"]
+
+
 def test_json_to_novel_fills_series_from_series_nav() -> None:
 	"""单篇属于系列时，seriesNavData 提供 ID / 标题，下载菜单才能给出「下载系列」。"""
 	novel = json_to_novel(_envelope(_novel_body(seriesNavData={
