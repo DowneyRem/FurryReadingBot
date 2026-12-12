@@ -40,6 +40,7 @@ class FakeListManager:
 		self.furry = {str(x) for x in furry}
 		self.blacklist = FakeList({x: f"黑名单{x}" for x in self.black})
 		self.furrylist = FakeList({x: f"兽人{x}" for x in self.furry})
+		self.calls: list[tuple[str, str, str, str]] = []
 
 	def is_blacklisted(self, author_id: str) -> bool:
 		return str(author_id) in self.black
@@ -47,10 +48,20 @@ class FakeListManager:
 	def is_furryauthor(self, author_id: str) -> bool:
 		return str(author_id) in self.furry
 
+	def add_furrylist(self, author_id, name: str = "", note: str = "") -> None:
+		self.calls.append(("furry", str(author_id), name, note))
+		self.furry.add(str(author_id))
+
+
+class FailingFurryListManager(FakeListManager):
+	def add_furrylist(self, author_id, name: str = "", note: str = "") -> None:
+		raise RuntimeError("list write failed")
+
 
 class FakeAuthor:
-	def __init__(self, author_name: str = "作者") -> None:
+	def __init__(self, author_name: str = "作者", tags=()) -> None:
 		self.author_name = author_name
+		self.tags = list(tags)
 
 
 def make_service(
@@ -59,8 +70,10 @@ def make_service(
 	black=(),
 	furry=(),
 	fetch_name: str = "作者",
+	fetch_tags=(),
 	fetch_calls: list[str] | None = None,
 	cooldown_hours: float | None = None,
+	manager=None,
 ):
 	store = FurryRequestStore(
 		path=tmp_path / "furry_request.json",
@@ -70,11 +83,11 @@ def make_service(
 	async def fake_fetch(link: str) -> FakeAuthor:
 		if fetch_calls is not None:
 			fetch_calls.append(link)
-		return FakeAuthor(fetch_name)
+		return FakeAuthor(fetch_name, fetch_tags)
 
 	service = ApplyService(
 		furry_requests=store,
-		list_manager=FakeListManager(black=black, furry=furry),
+		list_manager=manager or FakeListManager(black=black, furry=furry),
 		fetch_fn=fake_fetch,
 	)
 	return service, store
@@ -139,7 +152,7 @@ def test_submit_creates_record_and_sends_transit(tmp_path) -> None:
 	service, store = make_service(tmp_path)
 	sent = []
 
-	async def send_transit(record) -> bool:
+	async def send_transit(record, review=None) -> bool:
 		sent.append(record)
 		return True
 
@@ -166,7 +179,7 @@ def test_submit_pending_does_not_duplicate(tmp_path) -> None:
 	service, store = make_service(tmp_path)
 	sent = []
 
-	async def send_transit(record) -> bool:
+	async def send_transit(record, review=None) -> bool:
 		sent.append(record)
 		return True
 
@@ -189,7 +202,7 @@ def test_submit_blacklisted_does_not_write(tmp_path) -> None:
 	service, store = make_service(tmp_path, black={"42"})
 	sent = []
 
-	async def send_transit(record) -> bool:
+	async def send_transit(record, review=None) -> bool:
 		sent.append(record)
 		return True
 
@@ -205,7 +218,7 @@ def test_submit_blacklisted_does_not_write(tmp_path) -> None:
 def test_submit_transit_failure_keeps_record(tmp_path) -> None:
 	service, store = make_service(tmp_path)
 
-	async def send_transit(record) -> bool:
+	async def send_transit(record, review=None) -> bool:
 		raise RuntimeError("boom")
 
 	result = run(service.submit(
@@ -271,7 +284,7 @@ def test_submit_after_reject_hits_cooldown(tmp_path) -> None:
 	service, store = make_service(tmp_path)
 	sent = []
 
-	async def send_transit(record) -> bool:
+	async def send_transit(record, review=None) -> bool:
 		sent.append(record)
 		return True
 
@@ -298,3 +311,85 @@ def test_zero_cooldown_allows_reapply(tmp_path) -> None:
 
 	assert result.status == "submitted"
 	assert store.get("42").count == 2
+
+
+def test_submit_auto_approves_when_series_tags_contain_furry(tmp_path) -> None:
+	"""系列标签命中兽人标签：自动通过、写名单，并送审核回执而不是核验卡片。"""
+	service, store = make_service(tmp_path, fetch_tags=("原创", "狼"))
+	sent: list[tuple[object, object]] = []
+
+	async def send_transit(record, review=None) -> bool:
+		sent.append((record, review))
+		return True
+
+	result = run(service.submit(
+		AUTHOR_LINK, user_id=42, user_name="Alice",
+		send_transit=send_transit,
+		auto_reviewer_id=123, auto_reviewer_name="Furry Reading Bot"))
+
+	assert result.status == "auto_approved"
+	assert result.tags == ("原创", "狼")
+	assert result.review is not None
+	assert result.review.status == "approved"
+	assert result.review.record is not None
+	assert result.review.record.status == FurryRequestStore.STATUS_APPROVED
+	assert result.transit_sent is True
+	assert store.get("42").status == FurryRequestStore.STATUS_APPROVED
+
+	manager = service.list_manager
+	assert "42" in manager.furry
+	assert manager.calls == [
+		("furry", "42", "作者", "兽人作者申请通过"),
+	]
+	# 自动通过时把 ReviewResult 交给 handler，用来渲染 Bot 审核回执
+	assert len(sent) == 1
+	assert sent[0][0] == result.record
+	assert sent[0][1] is result.review
+
+
+def test_submit_without_furry_tags_stays_pending(tmp_path) -> None:
+	"""系列标签没有命中兽人：保持待审核，仍然送原有核验卡片。"""
+	service, store = make_service(tmp_path, fetch_tags=("原创",))
+	sent: list[tuple[object, object]] = []
+
+	async def send_transit(record, review=None) -> bool:
+		sent.append((record, review))
+		return True
+
+	result = run(service.submit(
+		AUTHOR_LINK, user_id=42, user_name="Alice",
+		send_transit=send_transit))
+
+	assert result.status == "submitted"
+	assert result.review is None
+	assert result.tags == ("原创",)
+	assert result.transit_sent is True
+	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
+	assert service.list_manager.furry == set()
+	# review=None 表示走原有「🐺 #兽人作者申请」核验卡片
+	assert len(sent) == 1
+	assert sent[0][1] is None
+
+
+def test_auto_review_failure_rolls_back_and_falls_back_to_manual(tmp_path) -> None:
+	"""名单写盘失败：自动核验回滚为 pending，仍发人工核验卡片。"""
+	manager = FailingFurryListManager()
+	service, store = make_service(
+		tmp_path, fetch_tags=("兽人",), manager=manager)
+	sent: list[tuple[object, object]] = []
+
+	async def send_transit(record, review=None) -> bool:
+		sent.append((record, review))
+		return True
+
+	result = run(service.submit(
+		AUTHOR_LINK, user_id=42, user_name="Alice",
+		send_transit=send_transit,
+		auto_reviewer_id=123, auto_reviewer_name="Furry Reading Bot"))
+
+	assert result.status == "submitted"
+	assert result.review is None
+	assert store.get("42").status == FurryRequestStore.STATUS_PENDING
+	assert manager.furry == set()
+	assert len(sent) == 1
+	assert sent[0][1] is None
