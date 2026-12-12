@@ -8,8 +8,9 @@
 权限与 `/review` 一致：只认**中转频道**的 `creator` / `administrator`
 （`AdminPolicy`，默认拒绝）。这样改管理员只需在 Telegram 里调频道权限。
 
-推荐作者只在这里抓：服务器定时任务直接调 `script/sync_data.sh` 提交，
-不联网，也不会碰名单。
+推荐作者在 `/sync linpx` 与每天定时脚本里都会抓；两者都强制绕过
+`FETCH_CACHE_TTL_HOURS` 请求缓存，保证拿到 Linpx 最新推荐。
+`/sync data` 与服务器每小时数据同步只调 `script/sync_data.sh`，不联网、不碰名单。
 """
 
 from __future__ import annotations
@@ -95,7 +96,7 @@ def _output(text: str) -> str:
 
 
 async def sync(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/sync [data|linpx]：仅限管理员；默认只提交运营数据，linpx 模式先合并推荐作者。"""
+	"""/sync [data|linpx]：仅限管理员；linpx 模式强制抓最新推荐作者后再提交。"""
 	message = update.effective_message
 	user = update.effective_user
 	if message is None or user is None:
@@ -117,7 +118,10 @@ async def sync(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	import_author = SYNC_MODES[mode]
 	notice = await message.reply_text(
 		NOTICE_LINPX if import_author else NOTICE_DATA)
-	result = await SyncDataService().sync(import_author=import_author)
+	result = await SyncDataService().sync(
+		import_author=import_author,
+		refresh_linpx=import_author,
+	)
 	linpx = result.linpx
 	logger.info(
 		"数据同步请求 user=%s mode=%s ok=%s code=%s skipped=%s linpx=%s/%s",

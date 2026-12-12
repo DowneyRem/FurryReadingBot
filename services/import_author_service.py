@@ -99,7 +99,7 @@ async def import_authors(
 	"""在线拉取推荐作者并合并；网络异常返回失败结果，不抛异常。
 
 	`use_cache=None` 沿用 `get_json` 的 24 小时请求缓存；传 False 时强制直连，
-	供每天定时任务拿到 Linpx 最新推荐（见 `script/sync_linpx.py`）。
+	供 `/sync linpx` 与每天定时任务拿到 Linpx 最新推荐（见 `script/sync_linpx.py`）。
 	"""
 	try:
 		data = (

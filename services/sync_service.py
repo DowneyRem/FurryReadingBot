@@ -172,8 +172,9 @@ class SyncDataService:
 		失败原因放在 `result.linpx` 里让 handler 提示。
 
 		`refresh_linpx=True` 只和 `import_author=True` 一起生效：跳过 24 小时
-		请求缓存，强制拉取 Linpx 最新推荐。定时任务 `script/sync_linpx.py`
-		用这个开关；Bot 里的 `/sync linpx` 保持默认的缓存策略。
+		请求缓存，强制拉取 Linpx 最新推荐。Bot 的 `/sync linpx` 与定时任务
+		`script/sync_linpx.py` 都会打开这个开关；只提交数据的 `/sync data`
+		不经过这里。
 		"""
 		path = self.script
 		if not path.is_file():
