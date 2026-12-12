@@ -152,6 +152,24 @@ def test_receipt_text_without_last_name() -> None:
 	assert "👤 审核：Admin（#u9）" in text
 
 
+class FakeBot:
+	"""自动核验的审核人：Telegram Bot 自己（没有 last_name）。"""
+
+	id = 123
+	first_name = "Furry Reading Bot"
+	username = "furry_reading_bot"
+
+
+def test_receipt_text_auto_approved_uses_bot_id_with_u_prefix() -> None:
+	text = receipt_text(
+		ReviewResult("approved", "42", "作者", "pending", RECORD),
+		FakeBot(),
+	)
+	assert "🐺 #兽人作者申请已通过" in text
+	assert "👤 审核：Furry Reading Bot（#u123）" in text
+	assert "（#123）" not in text
+
+
 def test_review_application_reviewer_name_without_last_name(monkeypatch) -> None:
 	service, _, _ = patch_review(
 		monkeypatch,
