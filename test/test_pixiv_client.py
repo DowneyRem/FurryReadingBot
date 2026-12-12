@@ -25,10 +25,13 @@ from sources.pixiv.errors import (
 	PixivRateLimitError,
 )
 from sources.pixiv.urls import (
+	url_author_works_all,
+	url_author_works_latest,
 	url_novel_data,
 	url_series_data,
 	url_series_novels_title,
 	url_user_works_all,
+	url_user_works_latest,
 )
 
 
@@ -69,6 +72,12 @@ def test_url_series_data() -> None:
 def test_url_series_titles_and_author_all() -> None:
 	assert url_series_novels_title(7).endswith("/ajax/novel/series/7/content_titles")
 	assert url_user_works_all(42).endswith("/ajax/user/42/profile/all")
+	assert url_user_works_latest(42).endswith("/ajax/user/42/works/latest")
+
+
+def test_author_works_url_aliases() -> None:
+	assert url_author_works_all(42) == url_user_works_all(42)
+	assert url_author_works_latest(42) == url_user_works_latest(42)
 
 
 def test_headers_add_php_session_id() -> None:
@@ -184,6 +193,24 @@ def test_get_author_all(monkeypatch) -> None:
 
 	assert list(data.body.novels) == ["1"]
 	assert calls[0][0].endswith("/ajax/user/42/profile/all")
+
+
+def test_get_author_latest(monkeypatch) -> None:
+	calls: list = []
+	payload = {
+		"error": False,
+		"body": {
+			"novels": {"1": {"id": "1", "title": "最新", "seriesId": "7"}},
+			"illusts": [],
+		},
+	}
+	monkeypatch.setattr(client_module, "get_json", _fake(payload, calls))
+
+	data = run(_client().get_author_works_latest(42))
+
+	assert data.body.novels["1"].title == "最新"
+	assert data.body.novels["1"].seriesId == "7"
+	assert calls[0][0].endswith("/ajax/user/42/works/latest")
 
 
 def test_error_envelope_raises_not_found(monkeypatch) -> None:

@@ -74,4 +74,16 @@ class PixivSource(NovelSource):
 		profile = await self.client.get_author(author_id)
 		works = await self.client.get_author_works(author_id)
 		return json_to_author(profile, works)
+
+
+	async def fetch_author_latest(self, link: str) -> Author:
+		"""作者资料 + 最新作品摘要（`works/latest`，按最新顺序返回作品 ID）。
+
+		不属于 `NovelSource` 接口，供只需要「作者最新作品」的调用方使用。
+		"""
+		author_id = self.require_id(link, AUTHOR)
+		profile = await self.client.get_author(author_id)
+		works = await self.client.get_author_works_latest(author_id)
+		return json_to_author(profile, works)
+
 	

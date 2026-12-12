@@ -107,8 +107,20 @@ def _works_body(**overrides):
 	return body
 
 
+def _latest_works_body(**overrides):
+	body = {
+		"illusts": [],
+		"novels": {
+			"1002": {"id": "1002", "title": "第二章"},
+			"1003": {"id": "1003", "title": "独立篇"},
+		},
+	}
+	body.update(overrides)
+	return body
+
+
 class FakeClient:
-	"""只实现 source 用到的 5 个方法，返回固定 envelope，并记录调用顺序。"""
+	"""只实现 source 用到的 6 个方法，返回固定 envelope，并记录调用顺序。"""
 
 	def __init__(self) -> None:
 		self.calls: list[tuple[str, str]] = []
@@ -117,6 +129,7 @@ class FakeClient:
 		self.titles = [{"id": "1001", "title": "第一章"}, {"id": "1002", "title": "第二章"}]
 		self.profile = _envelope(_profile_body())
 		self.works = _envelope(_works_body())
+		self.latest_works = _envelope(_latest_works_body())
 
 	async def get_novel(self, novel_id):
 		self.calls.append(("novel", str(novel_id)))
@@ -137,6 +150,10 @@ class FakeClient:
 	async def get_author_works(self, author_id):
 		self.calls.append(("works", str(author_id)))
 		return JsonDict.from_obj(self.works)
+
+	async def get_author_works_latest(self, author_id):
+		self.calls.append(("works_latest", str(author_id)))
+		return JsonDict.from_obj(self.latest_works)
 
 
 def _source() -> tuple[PixivSource, FakeClient]:
@@ -293,6 +310,18 @@ def test_fetch_author_merges_profile_and_works() -> None:
 	assert client.calls == [("author", AUTHOR_ID), ("works", AUTHOR_ID)]
 
 
+def test_fetch_author_latest_uses_works_latest() -> None:
+	src, client = _source()
+
+	author = run(src.fetch_author_latest(AUTHOR_LINK))
+
+	assert author.id == AUTHOR_ID
+	assert author.novel_ids == ["1002", "1003"]
+	# latest 响应不含 novelSeries：现有解析仍能取作品 ID，但不会补系列
+	assert author.series_ids == []
+	assert client.calls == [("author", AUTHOR_ID), ("works_latest", AUTHOR_ID)]
+
+
 def test_json_to_novel_fills_series_from_series_nav() -> None:
 	"""单篇属于系列时，seriesNavData 提供 ID / 标题，下载菜单才能给出「下载系列」。"""
 	novel = json_to_novel(_envelope(_novel_body(seriesNavData={
@@ -374,6 +403,16 @@ def test_json_to_series_allows_empty_series() -> None:
 def test_json_to_author_without_works() -> None:
 	author = json_to_author(_envelope(_profile_body()))
 	assert author.novel_ids == []
+	assert author.series_ids == []
+	assert author.series_id is None
+
+
+def test_json_to_author_accepts_latest_works() -> None:
+	"""works/latest 的作品值是摘要对象：现有解析仍能按 novels 的键取出作品 ID。"""
+	author = json_to_author(_envelope(_profile_body()), _envelope(_latest_works_body()))
+
+	assert author.novel_ids == ["1002", "1003"]
+	assert author.novel_url == f"https://www.pixiv.net/novel/show.php?id=1002"
 	assert author.series_ids == []
 	assert author.series_id is None
 

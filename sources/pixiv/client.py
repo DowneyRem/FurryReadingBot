@@ -41,6 +41,7 @@ from sources.pixiv.urls import (
 	url_series_novels_title,
 	url_user_data,
 	url_user_works_all,
+	url_user_works_latest,
 )
 from utils.json import JsonDict
 
@@ -624,6 +625,18 @@ class PixivClient:
 	async def get_author_works(self, user_id: str | int) -> JsonDict:
 		"""作者全部作品 ID + 全部系列对象（`novels` / `novelSeries`）。"""
 		body = await self._get(url_user_works_all(user_id))
+		if not body or body.error:
+			raise PixivNotFoundError(f"Pixiv 上不存在作者 {user_id}")
+		return body
+
+
+	async def get_author_works_latest(self, user_id: str | int) -> JsonDict:
+		"""作者最新作品摘要（`novels` / `illusts`，不含 `novelSeries`）。
+
+		响应里的 `novels` 值为作品对象而不是 `profile/all` 的 `null`，
+		自带标题 / 系列 ID 等字段，解析层可据此还原系列信息。
+		"""
+		body = await self._get(url_user_works_latest(user_id))
 		if not body or body.error:
 			raise PixivNotFoundError(f"Pixiv 上不存在作者 {user_id}")
 		return body
