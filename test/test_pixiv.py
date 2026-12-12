@@ -310,6 +310,22 @@ def test_fetch_author_merges_profile_and_works() -> None:
 	assert client.calls == [("author", AUTHOR_ID), ("works", AUTHOR_ID)]
 
 
+def test_fetch_author_reuses_profile_all_series_tags() -> None:
+	"""作者申请自动核验复用 profile/all：系列标签跟着同一次请求解析出来。"""
+	src, client = _source()
+	client.works = _envelope(_works_body(novelSeries=[
+		{"id": SERIES_ID, "title": "系列名", "tags": ["原创", "兽人"]},
+		{"id": "87654322", "title": "系列二", "tags": ["兽人", "Gay"]},
+	]))
+
+	author = run(src.fetch_author(AUTHOR_LINK))
+
+	# 两个系列里的「兽人」去重，再由 canonicalize_tags 归一成 Furry
+	assert author.tags == ["Gay", "Furry", "原创"]
+	# 不额外请求：profile/all 已经包含 novelSeries
+	assert client.calls == [("author", AUTHOR_ID), ("works", AUTHOR_ID)]
+
+
 def test_fetch_author_latest_uses_works_latest() -> None:
 	src, client = _source()
 
@@ -405,6 +421,34 @@ def test_json_to_author_without_works() -> None:
 	assert author.novel_ids == []
 	assert author.series_ids == []
 	assert author.series_id is None
+	assert author.tags == []
+
+
+def test_json_to_author_dedupes_series_tags() -> None:
+	"""所有系列的标签合并去重；支持 Pixiv 的纯字符串写法。"""
+	author = json_to_author(
+		_envelope(_profile_body()),
+		_envelope(_works_body(novelSeries=[
+			{"id": SERIES_ID, "title": "系列名", "tags": ["原创", "兽人"]},
+			{"id": "87654322", "title": "系列二", "tags": ["兽人", "Furry"]},
+		])),
+	)
+
+	assert author.tags == ["Furry", "原创"]
+
+
+def test_json_to_author_tolerates_missing_or_odd_series_tags() -> None:
+	"""系列没有 tags / tags 不是列表时跳过，不影响作者解析。"""
+	author = json_to_author(
+		_envelope(_profile_body()),
+		_envelope(_works_body(novelSeries=[
+			{"id": SERIES_ID, "title": "无标签"},
+			{"id": "87654322", "title": "标签写成字符串", "tags": "兽人"},
+			{"id": "87654323", "title": "正常", "tags": ["兽人"]},
+		])),
+	)
+
+	assert author.tags == ["Furry"]
 
 
 def test_json_to_author_accepts_latest_works() -> None:
