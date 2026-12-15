@@ -15,11 +15,14 @@ from sources.pixiv.config import NOVEL_PATTERN as PIXIV_NOVEL_PATTERN
 from sources.utils import get_id
 from utils.json import to_int, to_str
 from utils.time import (
+	UTC_PLUS_8,
 	cooldown_left,
 	cooldown_remaining,
 	is_expired,
 	is_older_than,
 	remaining_seconds,
+	utc8_now,
+	utc8_today,
 	utc_now,
 )
 
@@ -37,6 +40,13 @@ def test_to_int_and_to_str_normalise_fields() -> None:
 	assert to_str(None) == ""
 	assert to_str(42) == "42"
 	assert to_str(0) == "0"
+
+
+def test_utc8_time_is_fixed_plus_eight() -> None:
+	now = utc8_now()
+	assert UTC_PLUS_8.utcoffset(None) == timedelta(hours=8)
+	assert now.utcoffset() == timedelta(hours=8)
+	assert now.date() == utc8_today()
 
 
 def test_id_rule_binds_pattern_and_label() -> None:
