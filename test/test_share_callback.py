@@ -213,13 +213,14 @@ class FakeAuthorPolicy:
 
 def patch_transit(
 		monkeypatch, tmp_path, *,
-		admin: bool = True, group: str = "@group", fail_on=()):
+		admin: bool = True, group: str = "@group", fail_on=(),
+		mode: str = "prod", score: float = 5.0):
 	cache = FileCacheStore(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
 	cache.set(
 		"novel:1:txt", "FILE_ID",
 		file_name="a.txt", caption="标题", link=NOVEL_LINK,
-		author_id="456", author_name="作者A", score=5.0, tags=("Furry",))
+		author_id="456", author_name="作者A", score=score, tags=("Furry",))
 	records = ShareRecordStore(
 		path=tmp_path / "share_records.json", cooldown_days=1)
 	records.record(
@@ -228,11 +229,16 @@ def patch_transit(
 
 	monkeypatch.setattr(share_handler, "get_file_cache", lambda: cache)
 	monkeypatch.setattr(share_handler, "get_share_records", lambda: records)
-	# 测试不依赖本地 .env 的 SHARE_MODE：固定 prod，才会用 FURRY_READING_NEW_GROUP
-	monkeypatch.setattr(share_service_module, "SHARE_MODE", "prod")
+	# 固定模式 / 频道 / 评分阈值，不依赖本地 .env
+	monkeypatch.setattr(share_service_module, "SHARE_MODE", mode)
+	monkeypatch.setattr(share_service_module, "FURRY_READING", "@reading")
 	monkeypatch.setattr(share_service_module, "FURRY_NOVELS", "@novels")
+	monkeypatch.setattr(share_service_module, "TEST_CHANNEL", "@test")
+	monkeypatch.setattr(share_service_module, "SHARE_SCORE_THRESHOLD", 7)
 	monkeypatch.setattr(
-		share_service_module, "FURRY_READING_NEW_GROUP", group)
+		share_service_module,
+		"FURRY_READING_NEW_GROUP" if mode == "prod" else "TEST_GROUP",
+		group)
 	monkeypatch.setattr(share_handler, "AuthorPolicy", FakeAuthorPolicy)
 
 	async def fake_admin(update, context, action: str) -> bool:
@@ -271,8 +277,8 @@ def test_shared_text_hides_group_and_reports_failure() -> None:
 	assert text.count("\n") == 1
 
 
-def test_transit_approve_sends_to_furry_novels_and_group(monkeypatch, tmp_path) -> None:
-	"""cfy：放行按兽人小说分享处理 —— 频道 + 群组，都挂开源阅读键盘。"""
+def test_transit_approve_prod_low_score_sends_furry_novels(monkeypatch, tmp_path) -> None:
+	"""cfy：prod 低分放行与普通分享同规则 —— 只发兽人小说频道（不带群组）。"""
 	caption = f"{share_service_module.TRANSIT_NOTICE}\n\n标题\n\n来自 Alice 的分享"
 	_cache, records, uploads, closed = patch_transit(
 		monkeypatch, tmp_path, admin=True)
@@ -280,21 +286,56 @@ def test_transit_approve_sends_to_furry_novels_and_group(monkeypatch, tmp_path) 
 	run(share_handler.share_transit_approve(
 		FakeTransitUpdate(caption), object(), data=f"cfy;{NOVEL_LINK}"))
 
-	assert [item["chat_id"] for item in uploads] == ["@novels", "@group"]
+	assert [item["chat_id"] for item in uploads] == ["@novels"]
 	for item in uploads:
-		# 正式频道 / 群组都不带「待核验」提示
+		# 正式频道都不带「待核验」提示
 		assert item["caption"] == "标题\n\n来自 Alice 的分享"
 		assert any(
 			NOVEL_LINK in url for url in keyboard_urls(item["reply_markup"]))
 	assert closed and closed[0].startswith("✅ #兽人小说已放行")
-	# 记录里只剩正式频道 / 群组，下架时才不会追一条已删的中转消息
+	# 记录里只剩正式频道，下架时才不会追一条已删的中转消息
 	rows = records.by_author("456")
 	assert [(row.chat_id, row.message_id) for row in rows] == [
-		("@novels", 11), ("@group", 11)]
+		("@novels", 11)]
+
+
+def test_transit_approve_prod_high_score_sends_reading_novels_and_group(
+		monkeypatch, tmp_path) -> None:
+	"""cfy：prod 高分放行与普通分享同规则 —— 兽人阅读 + 兽人小说 + 群组。"""
+	caption = f"{share_service_module.TRANSIT_NOTICE}\n\n标题"
+	_cache, records, uploads, closed = patch_transit(
+		monkeypatch, tmp_path, admin=True, score=9.0)
+
+	run(share_handler.share_transit_approve(
+		FakeTransitUpdate(caption), object(), data=f"cfy;{NOVEL_LINK}"))
+
+	assert [item["chat_id"] for item in uploads] == [
+		"@reading", "@novels", "@group"]
+	assert closed and closed[0].startswith("✅ #兽人小说已放行")
+	rows = records.by_author("456")
+	assert [(row.chat_id, row.message_id) for row in rows] == [
+		("@reading", 11), ("@novels", 11), ("@group", 11)]
+
+
+def test_transit_approve_test_mode_uses_test_channel_and_group(
+		monkeypatch, tmp_path) -> None:
+	"""cfy：test 模式放行与普通分享同规则 —— 测试频道 + TEST_GROUP。"""
+	caption = f"{share_service_module.TRANSIT_NOTICE}\n\n标题"
+	_cache, records, uploads, closed = patch_transit(
+		monkeypatch, tmp_path, admin=True, mode="test")
+
+	run(share_handler.share_transit_approve(
+		FakeTransitUpdate(caption), object(), data=f"cfy;{NOVEL_LINK}"))
+
+	assert [item["chat_id"] for item in uploads] == ["@test", "@group"]
+	assert closed and closed[0].startswith("✅ #兽人小说已放行")
+	rows = records.by_author("456")
+	assert [(row.chat_id, row.message_id) for row in rows] == [
+		("@test", 11), ("@group", 11)]
 
 
 def test_transit_approve_without_group(monkeypatch, tmp_path) -> None:
-	"""群组没配：只发兽人小说频道，行为与之前一致。"""
+	"""prod 低分且群组没配：只发兽人小说频道，行为与之前一致。"""
 	caption = f"{share_service_module.TRANSIT_NOTICE}\n\n标题"
 	_cache, records, uploads, closed = patch_transit(
 		monkeypatch, tmp_path, admin=True, group="")
@@ -309,19 +350,19 @@ def test_transit_approve_without_group(monkeypatch, tmp_path) -> None:
 
 
 def test_transit_approve_survives_group_failure(monkeypatch, tmp_path) -> None:
-	"""群组发送失败不影响频道放行与记录，回执补一句失败提示。"""
+	"""test 模式下放行附带 TEST_GROUP：群组发送失败不影响频道放行与记录，回执补一句失败提示。"""
 	caption = f"{share_service_module.TRANSIT_NOTICE}\n\n标题"
 	_cache, records, uploads, closed = patch_transit(
-		monkeypatch, tmp_path, admin=True, fail_on=("@group",))
+		monkeypatch, tmp_path, admin=True, fail_on=("@group",), mode="test")
 
 	run(share_handler.share_transit_approve(
 		FakeTransitUpdate(caption), object(), data=f"cfy;{NOVEL_LINK}"))
 
-	assert [item["chat_id"] for item in uploads] == ["@novels"]
+	assert [item["chat_id"] for item in uploads] == ["@test"]
 	assert closed and closed[0].startswith("✅ #兽人小说已放行")
 	assert "部分目标发送失败" in closed[0]
 	rows = records.by_author("456")
-	assert [(row.chat_id, row.message_id) for row in rows] == [("@novels", 11)]
+	assert [(row.chat_id, row.message_id) for row in rows] == [("@test", 11)]
 
 
 def test_transit_reject_closes_card(monkeypatch, tmp_path) -> None:

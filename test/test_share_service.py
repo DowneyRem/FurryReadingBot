@@ -281,8 +281,8 @@ def test_test_mode_uses_test_channel(monkeypatch, tmp_path) -> None:
 	monkeypatch.setattr(share_service_module, "TEST_CHANNEL", "@test")
 	service, _cache, _records = make_service(tmp_path, channels=None, mode="test")
 
-	assert service.channels(9) == ("@test",)
-	assert service.channels(None) == ("@test",)
+	assert service.targets(9).channels == ("@test",)
+	assert service.targets(None).channels == ("@test",)
 
 
 def test_default_mode_follows_config(tmp_path) -> None:
@@ -298,10 +298,10 @@ def test_prod_mode_splits_by_score(monkeypatch, tmp_path) -> None:
 	monkeypatch.setattr(share_service_module, "SHARE_SCORE_THRESHOLD", 7)
 	service, _cache, records = make_service(tmp_path, channels=None, mode="prod")
 
-	assert service.channels(9) == ("@reading", "@novels")
-	assert service.channels(6) == ("@novels",)
+	assert service.targets(9).channels == ("@reading", "@novels")
+	assert service.targets(6).channels == ("@novels",)
 	# 还没评分 → 按低分处理，只发兽人小说
-	assert service.channels(None) == ("@novels",)
+	assert service.targets(None).channels == ("@novels",)
 
 	result = run(service.share(request(score=9), upload=uploader(message_id=7)))
 
@@ -314,15 +314,16 @@ def test_prod_mode_splits_by_score(monkeypatch, tmp_path) -> None:
 
 
 def test_prod_share_also_sends_to_group(monkeypatch, tmp_path) -> None:
-	"""正式分享同时发群组：文件进群、记录进群，但回执只显示频道。"""
+	"""高分正式分享同时发群组：文件进群、记录进群，但回执只显示频道。"""
 	monkeypatch.setattr(share_service_module, "FURRY_READING", "@reading")
 	monkeypatch.setattr(share_service_module, "FURRY_NOVELS", "@novels")
 	monkeypatch.setattr(share_service_module, "SHARE_SCORE_THRESHOLD", 7)
 	service, _cache, records = make_service(
 		tmp_path, channels=None, mode="prod", group="@group")
 
-	assert service.send_targets(9) == ("@reading", "@novels", "@group")
-	assert service.send_targets(6) == ("@novels", "@group")
+	assert service.targets(9).send == ("@reading", "@novels", "@group")
+	# 低分只发兽人小说频道，不带群组
+	assert service.targets(6).send == ("@novels",)
 
 	result = run(service.share(request(score=9), upload=uploader(message_id=7)))
 
@@ -335,12 +336,29 @@ def test_prod_share_also_sends_to_group(monkeypatch, tmp_path) -> None:
 		"@reading", "@novels", "@group"}
 
 
+def test_prod_low_score_share_skips_group(monkeypatch, tmp_path) -> None:
+	"""常规模式低分 / 未评分只发兽人小说频道：不加群组、也不记群组。"""
+	monkeypatch.setattr(share_service_module, "FURRY_READING", "@reading")
+	monkeypatch.setattr(share_service_module, "FURRY_NOVELS", "@novels")
+	monkeypatch.setattr(share_service_module, "SHARE_SCORE_THRESHOLD", 7)
+	service, _cache, records = make_service(
+		tmp_path, channels=None, mode="prod", group="@group")
+
+	result = run(service.share(request(score=6), upload=uploader(message_id=7)))
+
+	assert result.status == "shared"
+	assert result.channels == ("@novels",)
+	assert result.group_failed is False
+	assert [message["chat_id"] for message in result.messages] == ["@novels"]
+	assert set(records.work("456", "novel", "1").history) == {"@novels"}
+
+
 def test_test_mode_uses_test_group(monkeypatch, tmp_path) -> None:
 	monkeypatch.setattr(share_service_module, "TEST_CHANNEL", "@test")
 	service, _cache, _records = make_service(
 		tmp_path, channels=None, mode="test", group="@test_group")
 
-	assert service.send_targets(9) == ("@test", "@test_group")
+	assert service.targets(9).send == ("@test", "@test_group")
 
 
 def test_group_same_as_channel_is_sent_once(monkeypatch, tmp_path) -> None:
@@ -348,13 +366,14 @@ def test_group_same_as_channel_is_sent_once(monkeypatch, tmp_path) -> None:
 	service, _cache, _records = make_service(
 		tmp_path, channels=None, mode="test", group="@same")
 
-	assert service.send_targets(9) == ("@same",)
+	assert service.targets(9).send == ("@same",)
 
 
 def test_group_failure_keeps_receipt_channels_only(tmp_path) -> None:
 	"""群组失败不暴露群 id：回执只列频道，群组失败单独标记。"""
+	# test 模式固定附带 TEST_GROUP，才会走到群组发送
 	service, _cache, records = make_service(
-		tmp_path, channels=("channel",), group="@group")
+		tmp_path, channels=("channel",), group="@group", mode="test")
 
 	async def upload(artifact, chat_id):
 		if chat_id == "@group":
