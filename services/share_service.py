@@ -18,7 +18,8 @@ Telegram 相关部分留在 handlers：
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Awaitable, Callable, Literal
 
 from config import (
@@ -32,11 +33,14 @@ from config import (
 	TRANSIT_CHANNEL,
 )
 from policy.author import AuthorPolicy
+from services import packaging
+from sources import resolve_source
 from sources.tags import is_furry
 from storage.download_quotas import DownloadQuotaStore, get_download_quotas
 from storage.file_cache import FileCacheStore, get_file_cache
 from storage.share_records import ShareRecordStore, get_share_records
 from utils.json import JsonDict
+from utils.links import get_id
 
 
 logger = logging.getLogger(__name__)
@@ -46,9 +50,37 @@ ShareStatus = Literal[
 	# 所有频道都发送失败
 	"failed",
 ]
+TransitApproveStatus = Literal[
+	"approved", "invalid_link", "cache_missing", "forbidden", "no_channel", "failed",
+]
 
 # 未确认兽人小说时挂在频道 caption 顶部：中转频道管理员据此判断要不要放行
 TRANSIT_NOTICE = "⚠️ 待核验：标签未命中 #Furry，先转中转频道，确认后再发正式频道"
+
+
+def official_caption(caption: str) -> str:
+	"""去掉中转 caption 顶部的「待核验」提示，得到正式频道用的文案。"""
+	text = (caption or "").strip()
+	if text.startswith(TRANSIT_NOTICE):
+		text = text[len(TRANSIT_NOTICE):].lstrip("\n")
+	return text
+
+
+def resolve_work(link: str) -> tuple[str, str] | None:
+	"""作品链接 → (kind, item_id)；来源不认识 / 解析不出 id 时返回 None。"""
+	source = resolve_source(link)
+	if source is None:
+		return None
+	if source.is_series_link(link):
+		kind = "series"
+	elif source.is_novel_link(link):
+		kind = "novel"
+	elif source.is_author_link(link):
+		kind = "author"
+	else:
+		return None
+	item_id = get_id(link)
+	return (kind, item_id) if item_id else None
 
 # 作品级判定统一走 `sources.tags.is_furry()`：只认规范标签 #Furry，不按 group 判断。
 # Human / NonHuman / DemiHuman 同属 species 组但不是兽人，不会命中；
@@ -115,8 +147,27 @@ class ShareTargets:
 	send: tuple[str, ...]
 
 
-# 上传适配器：把产物发到一个频道，返回 message_id；失败抛异常
-ShareUploadCallback = Callable[[ShareArtifact, str], Awaitable[int]]
+# 上传适配器：把产物发到一个频道，返回 message_id 或 (message_id, file_id)；失败抛异常
+ShareUploadOutcome = int | tuple[int, str]
+ShareUploadCallback = Callable[[ShareArtifact, str], Awaitable[ShareUploadOutcome]]
+
+
+@dataclass(frozen=True)
+class TransitApproveResult:
+	"""中转频道放行结果；handler 据此决定回执与后续归档。"""
+
+	status: TransitApproveStatus
+	artifact: ShareArtifact | None = None
+	partial_failed: bool = False
+	failed_channels: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TransitRejectResult:
+	"""中转频道拒绝结果；handler 据此调度本地清理。"""
+
+	cache_key: str = ""
+	local_path: str = ""
 
 
 # 正在发送中的作品 key，避免并发点击造成重复分享
@@ -336,14 +387,8 @@ class ShareService:
 			transit=transit,
 		)
 
-		targets: list[tuple[str, int]] = []
-		failed: list[str] = []
-		for chat_id in send_targets:
-			try:
-				targets.append((chat_id, await upload(artifact, chat_id)))
-			except Exception:
-				logger.exception("分享失败 %s chat=%s", share_key, chat_id)
-				failed.append(chat_id)
+		targets, failed, artifact = await self._send_targets(
+			send_targets, artifact, upload, label=share_key)
 
 		official = set(channels)
 		# 实际多发的 chat_id 就是群组：prod 低分 / 中转不附带群组
@@ -421,3 +466,155 @@ class ShareService:
 		caption.append(f"推荐指数：{float(score):g} (仅供参考)")
 		caption.append(f"喜欢还请去源站收藏或评论，以支持作者 {self.support_text}")
 		return "\n".join(caption)
+
+
+	async def _send_targets(
+		self,
+		send_targets: tuple[str, ...],
+		artifact: ShareArtifact,
+		upload: ShareUploadCallback,
+		*,
+		label: str,
+	) -> tuple[list[tuple[str, int]], list[str], ShareArtifact]:
+		"""逐目标上传；若首次上传补回新 file_id，写回缓存并供后续目标复用。"""
+		sent: list[tuple[str, int]] = []
+		failed: list[str] = []
+		current = artifact
+		for chat_id in send_targets:
+			try:
+				outcome = await upload(current, chat_id)
+			except Exception:
+				logger.exception("分享失败 %s chat=%s", label, chat_id)
+				failed.append(chat_id)
+				continue
+			if isinstance(outcome, tuple):
+				message_id, uploaded_file_id = outcome
+				if uploaded_file_id and not current.file_id:
+					self.cache.update_file_id(current.cache_key, uploaded_file_id)
+					current = replace(current, file_id=uploaded_file_id)
+			else:
+				message_id = int(outcome)
+			sent.append((chat_id, int(message_id)))
+		return sent, failed, current
+
+
+	async def approve_transit(
+		self,
+		link: str,
+		*,
+		raw_caption: str = "",
+		transit_chat_id: str | int | None = None,
+		transit_message_id: int | None = None,
+		upload: ShareUploadCallback,
+	) -> TransitApproveResult:
+		"""cfy：按当前分享目标规则放行中转作品，写正式记录并摘掉中转记录。"""
+		work = resolve_work(link)
+		if work is None:
+			return TransitApproveResult("invalid_link")
+		kind, item_id = work
+
+		cache_key = FileCacheStore.make_key(kind, item_id, "txt")
+		cached = self.cache.get_valid(cache_key)
+		if not cached:
+			return TransitApproveResult("cache_missing")
+
+		author_id = str(cached.author_id or "")
+		author_name = str(cached.author_name or "")
+		if not self.policy.check(author_id, author_name).can_download:
+			return TransitApproveResult("forbidden")
+
+		send_targets = self.targets(cached.score).send
+		if not send_targets:
+			return TransitApproveResult("no_channel")
+
+		caption = official_caption(raw_caption)
+		artifact = ShareArtifact(
+			item_id=item_id,
+			file_type="txt",
+			cache_key=cache_key,
+			file_id=str(cached.file_id or ""),
+			filename=str(cached.file_name or ""),
+			caption=caption,
+			link=str(cached.link or ""),
+			local_path=str(cached.local_path or ""),
+			transit=False,
+		)
+		sent, failed, final_artifact = await self._send_targets(
+			send_targets, artifact, upload, label=f"{kind}:{item_id}")
+		if not sent:
+			return TransitApproveResult(
+				"failed", failed_channels=tuple(failed))
+
+		self.records.record(
+			author_id=author_id,
+			author_name=author_name,
+			kind=kind,
+			item_id=item_id,
+			messages=sent,
+			title=(caption.splitlines()[0] if caption else ""),
+			count=False,
+		)
+		self._drop_transit_record(
+			kind, item_id, author_id, transit_chat_id, transit_message_id)
+		return TransitApproveResult(
+			"approved",
+			artifact=final_artifact,
+			partial_failed=bool(failed),
+			failed_channels=tuple(failed),
+		)
+
+
+	def reject_transit(
+		self,
+		link: str,
+		*,
+		transit_chat_id: str | int | None = None,
+		transit_message_id: int | None = None,
+	) -> TransitRejectResult:
+		"""cfn：摘掉中转消息记录并返回本地待清理路径。"""
+		work = resolve_work(link)
+		if work is None:
+			return TransitRejectResult()
+		kind, item_id = work
+
+		cache_key = FileCacheStore.make_key(kind, item_id, "txt")
+		cached = self.cache.get_valid(cache_key)
+		author_id = str(cached.author_id or "") if cached else ""
+		self._drop_transit_record(
+			kind, item_id, author_id, transit_chat_id, transit_message_id)
+		return TransitRejectResult(
+			cache_key=cache_key,
+			local_path=str(cached.local_path or "") if cached else "",
+		)
+
+
+	def _drop_transit_record(
+		self,
+		kind: str,
+		item_id: str,
+		author_id: str,
+		chat_id: str | int | None,
+		message_id: int | None,
+	) -> None:
+		"""中转卡片即将删除：先把这条中转消息从分享记录里摘掉，避免下架时删空。"""
+		if not author_id or not chat_id or not message_id:
+			return
+		self.records.remove_message(author_id, kind, item_id, chat_id, message_id)
+
+
+	async def discard_local(self, cache_key: str, local_path: str = "") -> None:
+		"""立刻删除本地源文件，并清掉缓存里的 local_path。"""
+		path = local_path
+		if not path:
+			cached = self.cache.get_valid(cache_key)
+			if cached is not None:
+				path = str(cached.local_path or "")
+		if path:
+			try:
+				await packaging.discard(Path(path))
+			except Exception:
+				logger.exception("删除本地文件失败 %s", path)
+		try:
+			self.cache.clear_local_path(cache_key)
+		except Exception:
+			logger.exception("清理缓存 local_path 失败 %s", cache_key)
