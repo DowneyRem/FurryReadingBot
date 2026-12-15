@@ -312,6 +312,8 @@ def test_transit_approve_prod_high_score_sends_reading_novels_and_group(
 	assert [item["chat_id"] for item in uploads] == [
 		"@reading", "@novels", "@group"]
 	assert closed and closed[0].startswith("✅ #兽人小说已放行")
+	# 放行只补消息，不重复累加分享次数（用户点击分享时已计过 1 次）
+	assert records.work("456", "novel", "1").share_count == 1
 	rows = records.by_author("456")
 	assert [(row.chat_id, row.message_id) for row in rows] == [
 		("@reading", 11), ("@novels", 11), ("@group", 11)]
@@ -545,19 +547,18 @@ def test_transit_approve_schedules_archive_then_delete(monkeypatch, tmp_path) ->
 
 
 def test_transit_reject_deletes_local(monkeypatch, tmp_path) -> None:
-	"""cfn 不通过：删本地，不上传网盘。"""
+	"""cfn 不通过：删本地，不上传网盘；已有缓存时直接传路径，不再重复查缓存。"""
 	_cache, _records, _uploads, _closed = patch_transit(
 		monkeypatch, tmp_path, admin=True)
 	calls: list[dict] = []
 	monkeypatch.setattr(
-		share_handler, "schedule_delete_cached",
+		share_handler, "schedule_delete_local",
 		lambda context, **kwargs: calls.append(kwargs))
 
 	run(share_handler.share_transit_reject(
 		FakeTransitUpdate(), object(), data=f"cfn;{NOVEL_LINK}"))
 
 	assert calls == [{
-		"kind": "novel",
-		"item_id": "1",
-		"file_type": "txt",
+		"cache_key": "novel:1:txt",
+		"local_path": "",
 	}]

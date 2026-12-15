@@ -109,4 +109,5 @@ def test_schedule_delete_cached_uses_delete_local(monkeypatch, tmp_path: Path) -
 	share_module.schedule_delete_cached(
 		object(), kind="novel", item_id="1", file_type="txt")
 
-	assert calls == [{"cache_key": "novel:1:txt", "local_path": str(local)}]
+	# 不在 schedule_delete_cached 里查缓存；local_path 由 delete_local 自己解析
+	assert calls == [{"cache_key": "novel:1:txt"}]

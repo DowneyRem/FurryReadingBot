@@ -97,6 +97,23 @@ def test_share_count_counts_user_actions_not_messages(tmp_path) -> None:
 	assert work.first_shared_at <= work.last_shared_at
 
 
+def test_record_without_count_only_appends_messages(tmp_path) -> None:
+	"""count=False：只追加频道消息（cfy 放行），不再累加用户分享次数。"""
+	store = _store(tmp_path, cooldown_days=0)
+	_record(store)
+
+	store.record(
+		author_id="12345", author_name="某作者", kind="novel", item_id="1001",
+		messages=[("-1002", 1201)], title="雨夜", count=False,
+	)
+
+	work = store.work("12345", "novel", "1001")
+	assert work.share_count == 1
+	assert set(work.history.keys()) == {"-1001", "-1002"}
+	assert work.history["-1002"][0].message_id == 1201
+
+
+
 def test_cooldown_is_per_author_and_work(tmp_path) -> None:
 	store = _store(tmp_path, cooldown_days=1)
 	_record(store)
