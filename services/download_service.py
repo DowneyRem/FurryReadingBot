@@ -27,6 +27,7 @@ from services import packaging
 from policy.author import AuthorPolicy
 from policy.scoring import calculate_score
 from storage import ListManager, get_lists
+from storage.download_quotas import DownloadQuotaStore, get_download_quotas
 from storage.file_cache import FileCacheStore, get_file_cache
 from utils.json import JsonDict
 from utils.links import get_id, get_url
@@ -60,6 +61,29 @@ class DownloadForbiddenError(DownloadError):
 	def __init__(self, access: "AuthorAccess") -> None:
 		self.access = access
 		super().__init__(f"作者 {access.author_name} 当前不可下载：{access.status}")
+
+
+class DownloadQuotaExceededError(DownloadError):
+	"""当日下载作者次数已用完；公开分享可增加次数。"""
+
+	def __init__(
+		self,
+		*,
+		used: int,
+		limit: int,
+		base_limit: int,
+		share_bonus: int,
+		max_limit: int,
+	) -> None:
+		self.used = used
+		self.limit = limit
+		self.base_limit = base_limit
+		self.share_bonus = share_bonus
+		self.max_limit = max_limit
+		super().__init__(
+			f"今日下载作者次数已用完（{used}/{limit}），"
+			f"每天 {base_limit} 次，公开分享每次 +{share_bonus} 次，最多 {max_limit} 次"
+		)
 
 
 @dataclass(frozen=True)
@@ -181,6 +205,7 @@ class DownloadService:
 		resolve_source_fn: Callable[[str], NovelSource | None] | None = None,
 		list_manager: ListManager | None = None,
 		policy: AuthorPolicy | None = None,
+		quotas: DownloadQuotaStore | None = None,
 	) -> None:
 		self._cache = cache
 		self._fetch = fetch_fn or sources_fetch
@@ -190,6 +215,7 @@ class DownloadService:
 		self._resolve_source = resolve_source_fn or sources_resolve_source
 		self._list_manager = list_manager
 		self._policy = policy
+		self._quotas = quotas
 
 
 	@classmethod
@@ -228,6 +254,13 @@ class DownloadService:
 		if self._policy is None:
 			self._policy = AuthorPolicy(self.list_manager)
 		return self._policy
+
+
+	@property
+	def quotas(self) -> DownloadQuotaStore:
+		if self._quotas is None:
+			self._quotas = get_download_quotas()
+		return self._quotas
 
 
 	async def inspect_text(self, text: str) -> DownloadOffer:
@@ -403,15 +436,19 @@ class DownloadService:
 		link: str,
 		*,
 		upload: UploadCallback,
+		user_id: str | int | None = None,
 	) -> DownloadOutcome:
 		"""准备产物 -> 发给用户 -> 写 file_id/本地路径缓存 -> 本地文件延迟删除。
 
 		WebDAV 不在下载阶段上传：用户确认分享到正式频道或中转 cfy 放行后再归档。
+		下载作者（kind=author）按 TG 用户扣当日配额（见 storage/download_quotas.py）；
+		user_id 为空时（内部调用 / 测试）不扣配额。
 		"""
 		# 锁覆盖「准备 + 上传」：并发的同一链接会等第一个上传完，
 		# 然后直接命中它写下的 file_id 缓存，不再重复抓取、落盘和上传。
 		async with _exclusive(link):
-			return await self._deliver(action, link, upload=upload)
+			return await self._deliver(
+				action, link, upload=upload, user_id=user_id)
 
 
 	async def _deliver(
@@ -420,37 +457,67 @@ class DownloadService:
 		link: str,
 		*,
 		upload: UploadCallback,
+		user_id: str | int | None = None,
 	) -> DownloadOutcome:
-		prepared = await self.prepare(action, link)
-		if isinstance(prepared, FormatChoice):
-			return DownloadOutcome(format_choice_link=prepared.link)
-
-		artifact = prepared
-		local_path = str(artifact.path) if artifact.path is not None else ""
-		try:
-			file_id = await upload(artifact)
-			# 首次下载：file_id 可能为空，本地路径仍要进缓存，否则马上点分享会失效。
-			if not artifact.from_cache and (file_id or local_path):
-				self.cache.set(
-					artifact.cache_key,
-					file_id or "",
-					file_name=artifact.filename or "",
-					caption=artifact.caption,
-					link=artifact.target_link,
-					author_id=artifact.author_id,
-					author_name=artifact.author_name,
-					score=artifact.score,
-					tags=artifact.tags,
-					local_path=local_path,
+		kind = self._ACTIONS.get(action, (None, ""))[0]
+		quota_reserved = False
+		if kind == "author" and user_id is not None:
+			if not self.quotas.consume(user_id):
+				snapshot = self.quotas.status(user_id)
+				raise DownloadQuotaExceededError(
+					used=int(snapshot.used or 0),
+					limit=int(snapshot.limit or 0),
+					base_limit=self.quotas.daily_limit,
+					share_bonus=self.quotas.share_bonus,
+					max_limit=self.quotas.max_limit,
 				)
-			elif artifact.from_cache and file_id and not artifact.file_id:
-				self.cache.update_file_id(artifact.cache_key, file_id)
-		finally:
-			# 按 LOCAL_FILE_KEEP_SECONDS 延迟删除本地产物（用户分享 / 拒绝时会提前删）
-			if artifact.cleanup and artifact.path is not None:
-				self._schedule_discard(
-					artifact.path, artifact.cache_key, LOCAL_FILE_KEEP_SECONDS)
-		return DownloadOutcome(artifact=artifact)
+			quota_reserved = True
+
+		try:
+			prepared = await self.prepare(action, link)
+			if isinstance(prepared, FormatChoice):
+				if quota_reserved:
+					self._refund_quota(user_id)
+				return DownloadOutcome(format_choice_link=prepared.link)
+
+			artifact = prepared
+			local_path = str(artifact.path) if artifact.path is not None else ""
+			try:
+				file_id = await upload(artifact)
+				# 首次下载：file_id 可能为空，本地路径仍要进缓存，否则马上点分享会失效。
+				if not artifact.from_cache and (file_id or local_path):
+					self.cache.set(
+						artifact.cache_key,
+						file_id or "",
+						file_name=artifact.filename or "",
+						caption=artifact.caption,
+						link=artifact.target_link,
+						author_id=artifact.author_id,
+						author_name=artifact.author_name,
+						score=artifact.score,
+						tags=artifact.tags,
+						local_path=local_path,
+					)
+				elif artifact.from_cache and file_id and not artifact.file_id:
+					self.cache.update_file_id(artifact.cache_key, file_id)
+			finally:
+				# 按 LOCAL_FILE_KEEP_SECONDS 延迟删除本地产物（用户分享 / 拒绝时会提前删）
+				if artifact.cleanup and artifact.path is not None:
+					self._schedule_discard(
+						artifact.path, artifact.cache_key, LOCAL_FILE_KEEP_SECONDS)
+			return DownloadOutcome(artifact=artifact)
+		except BaseException:
+			# 抓取 / 落盘 / 上传失败都不该占用当天额度
+			if quota_reserved:
+				self._refund_quota(user_id)
+			raise
+
+
+	def _refund_quota(self, user_id: str | int | None) -> None:
+		try:
+			self.quotas.refund(user_id or "")
+		except Exception:
+			logger.exception("归还下载作者配额失败 user=%s", user_id)
 
 	def _schedule_discard(
 		self, path: Path, cache_key: str, delay_seconds: float,
