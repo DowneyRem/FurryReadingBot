@@ -172,6 +172,8 @@ def test_none_payload_is_skipped(tmp_path) -> None:
 def _patch_cache(monkeypatch, tmp_path) -> FetchCacheStore:
 	store = _store(tmp_path, default_ttl_hours=1)
 	monkeypatch.setattr(fetch_cache_module, "_default_cache", store)
+	monkeypatch.setattr(http_module, "_cache_getter", fetch_cache_module.get_fetch_cache)
+	monkeypatch.setattr(http_module, "_cache_peeker", fetch_cache_module.peek_fetch_cache)
 	return store
 
 
@@ -259,9 +261,46 @@ def test_drop_cached_json_forces_refetch(monkeypatch, tmp_path) -> None:
 def test_drop_cached_json_without_cache_is_noop(monkeypatch, tmp_path) -> None:
 	"""缓存还没建出来时（测试 / 全新进程）不为了删除而创建缓存文件。"""
 	monkeypatch.setattr(fetch_cache_module, "_default_cache", None)
+	monkeypatch.setattr(http_module, "_cache_getter", fetch_cache_module.get_fetch_cache)
+	monkeypatch.setattr(http_module, "_cache_peeker", fetch_cache_module.peek_fetch_cache)
 
 	assert drop_cached_json(NOVEL_URL) is False
 	assert (tmp_path / "fetch_cache.json").exists() is False
+
+
+def test_http_unconfigured_cache_runs_direct_and_supports_custom_cache(monkeypatch) -> None:
+	"""infra.http 未装配缓存时直连；注入自定义缓存后可直接复用而不依赖 storage。"""
+	monkeypatch.setattr(http_module, "_cache_getter", None)
+	monkeypatch.setattr(http_module, "_cache_peeker", None)
+	calls = _patch_requests(monkeypatch)
+
+	assert run(get_json(NOVEL_URL)) == {"body": {"id": "1"}}
+	assert run(get_json(NOVEL_URL)) == {"body": {"id": "1"}}
+	assert drop_cached_json(NOVEL_URL) is False
+	assert calls == [NOVEL_URL, NOVEL_URL]
+
+	class MemoryCache:
+		def __init__(self) -> None:
+			self.items: dict[str, object] = {}
+
+		def get(self, key: str):
+			return self.items.get(key)
+
+		def set(self, key: str, payload) -> None:
+			self.items[key] = payload
+
+		def remove(self, key: str) -> bool:
+			return self.items.pop(key, None) is not None
+
+	mem = MemoryCache()
+	monkeypatch.setattr(http_module, "_cache_getter", lambda: mem)
+	monkeypatch.setattr(http_module, "_cache_peeker", lambda: mem)
+
+	assert run(get_json(NOVEL_URL)) == {"body": {"id": "1"}}
+	assert run(get_json(NOVEL_URL)) == {"body": {"id": "1"}}
+	assert calls == [NOVEL_URL, NOVEL_URL, NOVEL_URL]
+	assert drop_cached_json(NOVEL_URL) is True
+	assert drop_cached_json(NOVEL_URL) is False
 
 
 def test_broken_cache_file_degrades_to_direct_request(monkeypatch, tmp_path) -> None:

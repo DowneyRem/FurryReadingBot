@@ -221,7 +221,7 @@ def test_export_logs_download_failure(tmp_path: Path, caplog) -> None:
 	remote = "兽人小说/小说/2026/01/a01.txt"
 	_, factory = make_factory({remote})
 
-	with caplog.at_level(logging.WARNING, logger="script.webdav_export"):
+	with caplog.at_level(logging.WARNING, logger="services.webdav_export_service"):
 		result = run(export(
 			2026, 1, tmp_path, config=CONFIG, client_factory=factory))
 

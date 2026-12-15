@@ -15,7 +15,7 @@ import pytest
 
 import services.pack_service as pack_module
 from policy.admin import AdminDecision
-from script.webdav_export import ExportResult
+from services.webdav_export_service import ExportResult
 from utils.json import JsonDict
 from utils.time import utc_now
 
