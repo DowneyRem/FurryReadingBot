@@ -415,9 +415,10 @@ async def share_transit_approve(
 		await close_transit_message(update, context, "该作者当前已不可分享，未转发")
 		return
 
-	targets = ShareService().novels_channels()
+	# cfy 放行与用户分享共用同一套目标规则（按模式与评分选频道 + 群组）
+	targets = ShareService().targets(cached.score).send
 	if not targets:
-		await close_transit_message(update, context, "未配置兽人小说频道")
+		await close_transit_message(update, context, "未配置分享频道")
 		return
 
 	query = update.callback_query

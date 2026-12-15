@@ -7,8 +7,12 @@ Telegram 相关部分留在 handlers：
 
 分流规则：
   - 规范化标签命中 `Furry`（下载时写进缓存，判定见 `sources.tags.is_furry`）
-    → 正式频道（`channels()`，按评分决定范围）；
+    → 正式频道（`targets()`，按模式与评分决定频道与群组）；
   - 标签信息不足 → `TRANSIT_CHANNEL` 中转频道，等管理员人工核验。
+
+群组规则（`targets()`）：
+  - `prod`：仅当目标频道包含 `FURRY_READING` 时附带 `FURRY_READING_NEW_GROUP`；
+  - `test`：固定附带 `TEST_GROUP`。
 """
 
 from __future__ import annotations
@@ -106,6 +110,17 @@ class ShareResult:
 	transit: bool = False
 
 
+@dataclass(frozen=True)
+class ShareTargets:
+	"""一次分享的频道与发送目标。
+
+	- `channels`：正式频道（回执展示、失败归属，不含群组）；
+	- `send`：实际发送的 chat_id（频道 + 按规则附带的群组）。
+	"""
+	channels: tuple[str, ...]
+	send: tuple[str, ...]
+
+
 # 上传适配器：把产物发到一个频道，返回 message_id；失败抛异常
 ShareUploadCallback = Callable[[ShareArtifact, str], Awaitable[int]]
 
@@ -183,53 +198,42 @@ class ShareService:
 		return self._score_threshold
 
 
-	@property
-	def group(self) -> str:
-		"""分享附带的群组：`test` 用 `TEST_GROUP`，`prod` 用 `FURRY_READING_NEW_GROUP`。"""
-		if self._group is None:
-			self._group = TEST_GROUP if self.mode != "prod" else FURRY_READING_NEW_GROUP
-		return self._group
+	def targets(self, score: float | None = None) -> ShareTargets:
+		"""本次分享的频道与发送目标（包含按规则附带的群组）。
 
-
-	def with_group(self, channels: tuple[str, ...]) -> tuple[str, ...]:
-		"""频道 + 群组：空值跳过，重复 chat_id 只保留一次。"""
-		return tuple(dict.fromkeys(
-			chat_id for chat_id in (*channels, self.group) if chat_id))
-
-
-	def send_targets(self, score: float | None = None) -> tuple[str, ...]:
-		"""用户分享的实际发送目标：正式频道 + 群组（中转内容不走这里）。"""
-		return self.with_group(self.channels(score))
-
-
-	def novels_channels(self) -> tuple[str, ...]:
-		"""兽人小说频道 + 群组；`cfy` 放行与低分分享共用。"""
-		if not FURRY_NOVELS:
-			return ()
-		return self.with_group((FURRY_NOVELS,))
-
-
-	def channels(self, score: float | None = None) -> tuple[str, ...]:
-		"""本次分享的目标频道（只含频道，不含群组；群组见 `send_targets()`）。
-
-		test：只发测试频道；
-		prod：高分（score >= 阈值）发兽人阅读 + 兽人小说，低分 / 未评分只发兽人小说。
+		test：TEST_CHANNEL，附带 TEST_GROUP；
+		prod 高分：FURRY_READING + FURRY_NOVELS，附带 FURRY_READING_NEW_GROUP；
+		prod 低分 / 未评分：FURRY_NOVELS，不带群组。
 		"""
+		# 正式频道：注入 `channels=` 时直接用它
 		if self._channels is not None:
-			return self._channels
-		if self.mode == "prod":
+			channels = self._channels
+		elif self.mode == "prod":
 			if score is not None and score >= self.score_threshold:
-				candidates = (FURRY_READING, FURRY_NOVELS)
+				channels = tuple(c for c in (FURRY_READING, FURRY_NOVELS) if c)
 			else:
-				candidates = (FURRY_NOVELS,)
+				channels = tuple(c for c in (FURRY_NOVELS,) if c)
 		else:
-			candidates = (TEST_CHANNEL,)
-		return tuple(chat_id for chat_id in candidates if chat_id)
+			channels = tuple(c for c in (TEST_CHANNEL,) if c)
+		if not channels:
+			return ShareTargets(channels=(), send=())
 
-
-	def transit_channels(self) -> tuple[str, ...]:
-		"""标签未确认兽人小说时的目标：中转频道，等管理员人工核验。"""
-		return (TRANSIT_CHANNEL,) if TRANSIT_CHANNEL else ()
+		# 群组：按模式 / 频道直接分支，构造注入 group= 优先
+		if self.mode == "prod" and FURRY_READING not in channels:
+			# prod 低分 / 未评分：只发 FURRY_NOVELS，不带群组
+			group = ""
+		elif self._group is not None:
+			group = self._group
+		elif self.mode == "prod":
+			# prod 只有发 FURRY_READING 时才附带
+			group = FURRY_READING_NEW_GROUP
+		else:
+			# test：固定附带 TEST_GROUP
+			group = TEST_GROUP
+		return ShareTargets(
+			channels=channels,
+			send=tuple(dict.fromkeys(
+				chat_id for chat_id in (*channels, group) if chat_id)))
 
 
 	@property
@@ -253,7 +257,7 @@ class ShareService:
 		share_key = ShareRecordStore.make_key(request.kind, request.item_id)
 		if share_key in _inflight:
 			return ShareResult(
-				"inflight", channels=self.channels(request.score))
+				"inflight", channels=self.targets(request.score).channels)
 
 		# 检查与发送之间有 await（上传），整段都要占住，避免连点重复发送
 		_inflight.add(share_key)
@@ -276,7 +280,7 @@ class ShareService:
 		cached = self.cache.get_valid(cache_key)
 		if not cached:
 			return ShareResult(
-				"cache_missing", channels=self.channels(request.score))
+				"cache_missing", channels=self.targets(request.score).channels)
 
 		score = request.score if request.score is not None else cached.score
 
@@ -289,12 +293,14 @@ class ShareService:
 		# 作品级判定：命中 Furry 才发正式频道，其余转中转频道人工核验
 		transit = not is_furry(tags)
 		if transit:
-			channels = self.transit_channels()
+			# 中转内容只发中转频道，不发群组
+			channels = (TRANSIT_CHANNEL,) if TRANSIT_CHANNEL else ()
 			send_targets = channels
 		else:
 			# 频道交给回执展示，群组只作为发送目标（不暴露群 id）
-			channels = self.channels(score)
-			send_targets = self.with_group(channels)
+			plan = self.targets(score)
+			channels = plan.channels
+			send_targets = plan.send
 
 		decision = self.policy.check(author_id, author_name)
 		if not decision.can_download:
@@ -349,7 +355,8 @@ class ShareService:
 				failed.append(chat_id)
 
 		official = set(channels)
-		group = self.group
+		# 实际多发的 chat_id 就是群组：prod 低分 / 中转不附带群组
+		group = next((chat for chat in send_targets if chat not in official), "")
 		failed_channels = tuple(chat for chat in failed if chat in official)
 		# 群和频道配成同一个 chat_id 时按频道算，不重复报群组失败
 		group_failed = bool(group) and group not in official and group in failed
