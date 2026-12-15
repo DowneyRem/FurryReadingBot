@@ -18,7 +18,12 @@ from handlers.callbacks import download as download_handler
 from handlers.callbacks.download import download_log_text
 from handlers.telegram import SentDocument
 from handlers.telegram import log_channel
-from services import DownloadArtifact, DownloadOutcome, DownloadService
+from services import (
+	DownloadArtifact,
+	DownloadOutcome,
+	DownloadQuotaExceededError,
+	DownloadService,
+)
 
 
 LINK = "https://linpx.ink/pixiv/novel/1"
@@ -87,7 +92,7 @@ def patch_handler(monkeypatch, *, kind="novel", caption=CAPTION, fail_log=False)
 		uploads.append(kwargs)
 		return SentDocument(file_id="FILE_ID", message_id=1)
 
-	async def fake_deliver(self, action, link, *, upload):
+	async def fake_deliver(self, action, link, *, upload, user_id=None):
 		await upload(artifact)
 		return DownloadOutcome(artifact=artifact)
 
@@ -181,6 +186,50 @@ def test_log_failure_does_not_break_download(monkeypatch) -> None:
 
 	assert len(uploads) == 1
 	assert context.bot.messages == []
+
+
+def test_download_passes_telegram_user_id_to_service(monkeypatch) -> None:
+	"""下载作者按 TG 用户扣配额：handler 必须把点按钮的人传给 service。"""
+	seen: list = []
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None):
+		seen.append((action, user_id))
+		return DownloadOutcome()
+
+	monkeypatch.setattr(
+		DownloadService, "supports_action", classmethod(lambda cls, action: True))
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(), data=f"dan;{LINK}"))
+
+	assert seen == [("dan", FakeUser.id)]
+
+
+def test_quota_exceeded_replies_limit_rules(monkeypatch) -> None:
+	"""当日下载作者次数用完：提示基础次数 / 公开分享奖励 / 上限。"""
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs):
+		replies.append(text)
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None):
+		raise DownloadQuotaExceededError(
+			used=2, limit=2, base_limit=2, share_bonus=1, max_limit=5)
+
+	monkeypatch.setattr(download_handler, "reply", fake_reply)
+	monkeypatch.setattr(
+		DownloadService, "supports_action", classmethod(lambda cls, action: True))
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(), data=f"dan;{LINK}"))
+
+	assert len(replies) == 1
+	assert "今日下载作者次数已用完（2/2 次）" in replies[0]
+	assert "每天可下载作者 2 次" in replies[0]
+	assert "每公开分享一次可增加 1 次" in replies[0]
+	assert "最多 5 次" in replies[0]
 
 
 if __name__ == "__main__":

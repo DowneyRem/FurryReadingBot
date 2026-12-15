@@ -12,15 +12,17 @@ import asyncio
 
 import pytest
 
-from services.download_service import (
+from services import (
 	DownloadArtifact,
 	DownloadForbiddenError,
+	DownloadQuotaExceededError,
 	DownloadService,
 	FormatChoice,
 	DownloadInvalidLinkError,
 	DownloadUnsupportedActionError,
 	DownloadUnsupportedLinkError,
 )
+from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
 from sources.base import Author, Novel, Series
 
@@ -164,9 +166,14 @@ def make_service(
 	save_calls: list | None = None,
 	fetch_calls: list | None = None,
 	source: bool = True,
+	quotas: DownloadQuotaStore | None = None,
 ):
 	cache = FileCacheStore(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
+	if quotas is None:
+		quotas = DownloadQuotaStore(
+			path=tmp_path / "download_quotas.json",
+			daily_limit=2, share_bonus=1, max_limit=5)
 	if item is None:
 		item = FakeItem(series_id="7" if kind == "novel" else "")
 		if kind == "series":
@@ -199,6 +206,7 @@ def make_service(
 		resolve_link_fn=fake_resolve,
 		resolve_source_fn=(lambda link: FakeSource(kind)) if source else (lambda link: None),
 		list_manager=list_manager or FakeListManager(furry={"42"}),
+		quotas=quotas,
 	)
 	return service, cache
 
@@ -748,3 +756,119 @@ def test_prepare_from_cache_reuses_local_path(tmp_path) -> None:
 	assert artifact.from_cache is True
 	assert artifact.path == local
 	assert artifact.file_id == "FILE_ID"
+
+
+def test_author_download_quota_limits_per_user_per_day(
+		monkeypatch, tmp_path) -> None:
+	"""每天每个 TG 用户可下载作者 2 次；第 3 次直接拒绝且不再上传。"""
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+	uploads: list[DownloadArtifact] = []
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		uploads.append(artifact)
+		return "ZIP_FILE_ID"
+
+	for _ in range(2):
+		outcome = run(service.deliver(
+			"dan", AUTHOR_LINK, upload=upload, user_id=123))
+		assert outcome.artifact is not None
+
+	with pytest.raises(DownloadQuotaExceededError) as exc_info:
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
+
+	assert exc_info.value.used == 2
+	assert exc_info.value.limit == 2
+	assert exc_info.value.base_limit == 2
+	assert exc_info.value.share_bonus == 1
+	assert exc_info.value.max_limit == 5
+	assert len(uploads) == 2
+	assert service.quotas.status(123).remaining == 0
+
+
+def test_author_download_quota_is_isolated_per_user(
+		monkeypatch, tmp_path) -> None:
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	for _ in range(2):
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=1))
+	with pytest.raises(DownloadQuotaExceededError):
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=1))
+
+	# 另一个 TG 用户不受影响；命中 file_id 缓存也要计入下载次数
+	outcome = run(service.deliver(
+		"dan", AUTHOR_LINK, upload=upload, user_id=2))
+	assert outcome.artifact is not None
+	assert outcome.artifact.from_cache is True
+	assert service.quotas.status(2).used == 1
+
+
+def test_non_author_download_does_not_use_author_quota(
+		monkeypatch, tmp_path) -> None:
+	"""只有下载作者（dan）计配额，单篇下载不扣。"""
+	service, _ = make_service(tmp_path, kind="novel")
+	patch_cleanup(monkeypatch, service)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "FILE_ID"
+
+	for _ in range(4):
+		outcome = run(service.deliver(
+			"dn", NOVEL_LINK, upload=upload, user_id=123))
+		assert outcome.artifact is not None
+	assert service.quotas.status(123).used == 0
+
+
+def test_failed_author_download_refunds_quota(monkeypatch, tmp_path) -> None:
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+
+	async def failing_upload(artifact: DownloadArtifact) -> str:
+		raise RuntimeError("upload failed")
+
+	with pytest.raises(RuntimeError):
+		run(service.deliver(
+			"dan", AUTHOR_LINK, upload=failing_upload, user_id=123))
+
+	status = service.quotas.status(123)
+	assert status.used == 0
+	assert status.remaining == 2
+
+
+def test_forbidden_author_download_refunds_quota(
+		monkeypatch, tmp_path) -> None:
+	service, _ = make_service(
+		tmp_path, kind="author", item=make_author(),
+		list_manager=FakeListManager(black={"42"}))
+	patch_cleanup(monkeypatch, service)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	with pytest.raises(DownloadForbiddenError):
+		run(service.deliver(
+			"dan", AUTHOR_LINK, upload=upload, user_id=123))
+	assert service.quotas.status(123).used == 0
+
+
+def test_public_share_bonus_increases_author_quota(
+		monkeypatch, tmp_path) -> None:
+	"""公开分享 +1 次后可以下载作者 3 次（分享一次后当天上限 3）。"""
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+	assert service.quotas.add_share_bonus(123) == 3
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	for _ in range(3):
+		outcome = run(service.deliver(
+			"dan", AUTHOR_LINK, upload=upload, user_id=123))
+		assert outcome.artifact is not None
+	with pytest.raises(DownloadQuotaExceededError) as exc_info:
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
+	assert exc_info.value.limit == 3
