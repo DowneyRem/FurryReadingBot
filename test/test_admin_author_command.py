@@ -25,6 +25,7 @@ from handlers.author import (
 	remove_furry,
 )
 from policy.admin import AdminDecision
+from services.admin_author_service import AdminAuthorService
 from services.takedown_service import TakedownResult
 from storage import ListManager
 
@@ -120,8 +121,9 @@ def patch(
 			return takedown_by_author[key]
 		return takedown if takedown is not None else TakedownResult(key)
 
-	monkeypatch.setattr(author_module, "get_lists", lambda: manager)
-	monkeypatch.setattr(author_module, "fetch", fake_fetch)
+	monkeypatch.setattr(
+		author_module, "AdminAuthorService",
+		lambda: AdminAuthorService(manager, fetch_fn=fake_fetch))
 	monkeypatch.setattr(
 		author_module, "transit_admin_policy",
 		lambda bot: FakeAdminPolicy(allowed=allowed, status=status))
@@ -201,14 +203,16 @@ def test_add_furry_writes_json_and_posts_receipt(monkeypatch, tmp_path) -> None:
 
 def test_add_furry_accepts_linpx_link(monkeypatch, tmp_path) -> None:
 	"""参数解析与 `/furry` 一致：Linpx 作者链接归一化成 Pixiv 主页。"""
-	patch(monkeypatch, tmp_path)
+	manager, _, _ = patch(monkeypatch, tmp_path)
 	fetched: list[str] = []
 
 	async def fake_fetch(link: str):
 		fetched.append(link)
 		return FakeAuthor("某作者")
 
-	monkeypatch.setattr(author_module, "fetch", fake_fetch)
+	monkeypatch.setattr(
+		author_module, "AdminAuthorService",
+		lambda: AdminAuthorService(manager, fetch_fn=fake_fetch))
 
 	run(add_furry(FakeUpdate(), FakeContext(LINPX_URL)))
 
