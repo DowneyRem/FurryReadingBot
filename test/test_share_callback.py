@@ -20,6 +20,7 @@ from handlers.telegram import SentDocument
 from policy.author import AuthorPolicy
 from services.share_service import ShareResult, ShareService
 from services.webdav_service import WebDAVResult
+from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
 from storage.share_records import ShareRecordStore
 
@@ -76,6 +77,8 @@ def patch_handler(monkeypatch, tmp_path, *, link=""):
 		cache=cache,
 		records=ShareRecordStore(
 			path=tmp_path / "share_records.json", cooldown_days=1),
+		quotas=DownloadQuotaStore(
+			path=tmp_path / "download_quotas.json"),
 		channels=("channel",),
 		group="",
 		support_text="频道",

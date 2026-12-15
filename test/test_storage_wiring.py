@@ -12,7 +12,9 @@ from policy.author import AuthorPolicy
 from services.apply_service import ApplyService
 from services.download_service import DownloadService
 from services.review_service import ReviewService
+from services.share_service import ShareService
 from storage import ListManager, get_lists
+from storage.download_quotas import DownloadQuotaStore
 
 
 def test_get_lists_is_singleton() -> None:
@@ -40,3 +42,10 @@ def test_injected_manager_wins(tmp_path) -> None:
 	assert ApplyService(list_manager=own).list_manager is own
 	assert DownloadService(list_manager=own).list_manager is own
 	assert ReviewService(list_manager=own).list_manager is own
+
+
+def test_injected_quota_store_wins(tmp_path) -> None:
+	"""下载 / 分享的配额存储都可注入，测试不碰真实 data/。"""
+	own = DownloadQuotaStore(path=tmp_path / "download_quotas.json")
+	assert DownloadService(quotas=own).quotas is own
+	assert ShareService(quotas=own).quotas is own

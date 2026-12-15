@@ -17,6 +17,7 @@ import sources.tags as tags_module
 from policy.author import AuthorPolicy
 from services.share_service import ShareRequest, ShareService
 from sources.tags import Vocabulary
+from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
 from storage.share_records import ShareRecordStore
 
@@ -64,9 +65,13 @@ def make_service(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
 	records = ShareRecordStore(
 		path=tmp_path / "share_records.json", cooldown_days=1)
+	quotas = DownloadQuotaStore(
+		path=tmp_path / "download_quotas.json",
+		daily_limit=2, share_bonus=1, max_limit=5)
 	service = ShareService(
 		cache=cache,
 		records=records,
+		quotas=quotas,
 		channels=channels,
 		group=group,
 		support_text=support,
@@ -588,3 +593,61 @@ def test_share_without_cached_tags_goes_to_transit(monkeypatch, tmp_path) -> Non
 	assert result.transit is True
 	assert result.channels == ("@transit",)
 	assert len(seen) == 1
+
+
+def test_public_share_grants_author_download_bonus(tmp_path) -> None:
+	"""公开分享成功：该 TG 用户当天下载作者额度 +1（每天基础 2 次、上限 5 次）。"""
+	service, _cache, _records = make_service(tmp_path)
+
+	result = run(service.share(
+		request(public=True), upload=uploader()))
+
+	assert result.status == "shared"
+	status = service.quotas.status(42)
+	assert status.used == 0
+	assert status.bonus == 1
+	assert status.limit == 3
+	assert status.remaining == 3
+
+
+def test_private_share_does_not_grant_bonus(tmp_path) -> None:
+	"""私密分享不增加下载作者次数。"""
+	service, _cache, _records = make_service(tmp_path)
+
+	result = run(service.share(
+		request(public=False), upload=uploader()))
+
+	assert result.status == "shared"
+	status = service.quotas.status(42)
+	assert status.bonus == 0
+	assert status.limit == 2
+
+
+def test_failed_share_does_not_grant_bonus(tmp_path) -> None:
+	service, _cache, _records = make_service(tmp_path)
+
+	async def failing_upload(artifact, chat_id):
+		raise RuntimeError("boom")
+
+	result = run(service.share(
+		request(public=True), upload=failing_upload))
+
+	assert result.status == "failed"
+	assert service.quotas.status(42).bonus == 0
+
+
+def test_public_share_bonus_caps_at_max_limit(tmp_path) -> None:
+	"""公开分享奖励最多把当天上限从 2 提到 5；继续分享不再增加。"""
+	service, cache, _records = make_service(tmp_path)
+	for index in range(2, 6):
+		cache.set(
+			FileCacheStore.make_key("novel", str(index), "txt"), "FILE_ID",
+			file_name="a.txt", caption="标题", author_id="456",
+			author_name="作者A", score=5.0, tags=("Furry",))
+		result = run(service.share(
+			request(item_id=str(index), public=True), upload=uploader()))
+		assert result.status == "shared"
+
+	status = service.quotas.status(42)
+	assert status.bonus == 3
+	assert status.limit == 5
