@@ -1,5 +1,20 @@
 """业务服务层：编排领域对象、存储与外部副作用。"""
 
+from services.admin_author_service import (
+	AddBlackAdded,
+	AddBlackBatchResult,
+	AddFurryBatchResult,
+	AddFurryItem,
+	AdminAuthorService,
+	BLACK_NOTE,
+	FURRY_NOTE,
+	RemoveBlackBatchResult,
+	RemoveBlackBlocked,
+	RemoveBlackItem,
+	RemoveFurryBatchResult,
+	extract_author_links,
+	normalize_author_link,
+)
 from services.apply_service import (
 	ApplyError,
 	ApplyInspection,
@@ -14,6 +29,7 @@ from services.blacklist_service import (
 	BlacklistService,
 	MaterialSubmission,
 )
+from services.cache_service import install_fetch_cache
 from services.download_service import (
 	AuthorAccess,
 	DownloadArtifact,
@@ -51,6 +67,11 @@ from services.share_service import (
 	ShareResult,
 	ShareService,
 	ShareStatus,
+	TransitApproveResult,
+	TransitApproveStatus,
+	TransitRejectResult,
+	official_caption,
+	resolve_work,
 )
 from services.sync_service import (
 	SyncDataService,
@@ -69,9 +90,28 @@ from services.takedown_service import (
 	TakedownResult,
 	TakedownService,
 )
+from services.webdav_export_service import (
+	ExportResult,
+	collection_name,
+	export as export_webdav,
+)
 from services.webdav_service import WebDAVResult, WebDAVService
 
 __all__ = [
+	"AddBlackAdded",
+	"AddBlackBatchResult",
+	"AddFurryBatchResult",
+	"AddFurryItem",
+	"AdminAuthorService",
+	"BLACK_NOTE",
+	"FURRY_NOTE",
+	"RemoveBlackBatchResult",
+	"RemoveBlackBlocked",
+	"RemoveBlackItem",
+	"RemoveFurryBatchResult",
+	"extract_author_links",
+	"normalize_author_link",
+
 	"ApplyError",
 	"ApplyInspection",
 	"ApplyInvalidLinkError",
@@ -102,6 +142,8 @@ __all__ = [
 	"ReviewService",
 	"ReviewStatus",
 
+	"install_fetch_cache",
+
 	"ImportAuthorResult",
 	"import_authors",
 
@@ -119,6 +161,11 @@ __all__ = [
 	"ShareResult",
 	"ShareService",
 	"ShareStatus",
+	"TransitApproveResult",
+	"TransitApproveStatus",
+	"TransitRejectResult",
+	"official_caption",
+	"resolve_work",
 
 	"SyncDataService",
 	"SyncResult",
@@ -134,6 +181,9 @@ __all__ = [
 	"TakedownResult",
 	"TakedownService",
 
+	"ExportResult",
 	"WebDAVResult",
 	"WebDAVService",
+	"collection_name",
+	"export_webdav",
 ]

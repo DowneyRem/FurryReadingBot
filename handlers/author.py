@@ -5,23 +5,17 @@
 `handlers.callbacks.blacklist`（材料 → 送审 → 核验）与
 `handlers.callbacks.apply`（后果告知 → 确认 → 送审）。
 
-四个管理命令都强制校验中转频道管理员，通过后不做任何前置要求（不要截图、
-不二次确认、不写申请记录），直接改 `data/*.json`，再把回执留在中转频道：
+四个管理命令强制校验中转频道管理员后，委托 `AdminAuthorService` 执行名单增删，
+再把回执留在中转频道：
 
   - `add`：加名单（`blackadd` 还会同步下架频道里的历史分享）；
   - `remove`：移出名单（`blackremove` 会先把没删干净的历史分享重试一遍，
     仍有失败就不解除拉黑，否则「🔁 重试删除」按钮会失效）。
-
-四个管理命令都支持批量：参数可给多个 ID / 链接（空格、逗号、顿号等分隔），
-也可以回复一条含多条作者链接的消息再发命令。每个作者单独写名单、单独发一条
-中转回执；已在名单（add）或不在名单（remove）的作者跳过，不重复发消息。
-`blackadd` 的下架失败按钮、`blackremove` 的「删除失败不解除」都按作者各自处理。
 """
 
 from __future__ import annotations
 
 import logging
-import re
 
 from telegram import Message, Update, User
 from telegram.ext import ContextTypes
@@ -36,12 +30,16 @@ from handlers.callbacks.blacklist import (
 from handlers.callbacks.review import receipt_text
 from handlers.telegram import send_transit_message, transit_admin_policy
 from keyboards import confirm_black_keyboard, retry_takedown_keyboard
-from services import BlacklistReview, ReviewResult
-from sources import fetch, resolve_source
+from services import (
+	AdminAuthorService,
+	BLACK_NOTE,
+	BlacklistReview,
+	FURRY_NOTE,
+	ReviewResult,
+	extract_author_links,
+	normalize_author_link,
+)
 from sources.errors import SourceError
-from sources.pixiv.urls import url_author
-from storage import get_lists
-from utils.links import get_id, get_url
 
 
 logger = logging.getLogger(__name__)
@@ -66,9 +64,6 @@ ADD_FURRY_USAGE = "\n".join([
 	"支持批量：/furryadd 123 456（也可用逗号 / 顿号分隔，或回复含多条作者链接的消息）",
 ])
 ADD_BLACK_USAGE = "用法：/blackadd 作者 ID 或主页链接（仅中转频道管理员）"
-# 名单 note：与走流程写下的「兽人作者申请通过」/「作者本人申请下架」区分开
-FURRY_NOTE = "管理员直接添加"
-BLACK_NOTE = "管理员直接拉黑"
 # 移除类命令的用法与回执尾注（与添加类对称）
 FURRY_REMOVE_USAGE = "\n".join([
 	"用法：/furryremove 作者 ID 或主页链接（仅中转频道管理员）",
@@ -79,28 +74,6 @@ FURRY_REMOVE_FOOTER = "🛡 管理员直接移除"
 BLACK_REMOVE_FOOTER = "🛡 管理员解除拉黑"
 
 
-# 批量参数分隔：空白 + 中英文逗号、顿号、分号、竖线
-_BATCH_SEPARATORS = re.compile(r"[\s,，、;；|]+")
-
-
-def _author_link(arg: str, *, allow_id: bool = True) -> str:
-	"""把 /black、/furry、/blackadd、/furryadd 的参数归一化成 Pixiv 作者主页链接。
-
-	`allow_id=False` 时只认作者主页链接，用于扫描被回复消息的正文，
-	避免把正文里的普通数字误当成作者 ID。
-	"""
-	value = (arg or "").strip()
-	if not value:
-		return ""
-	if allow_id and value.isdigit():
-		return url_author(value)
-	source = resolve_source(value)
-	if source is None or not source.is_author_link(value):
-		return ""
-	author_id = get_id(value)
-	return url_author(author_id) if author_id else ""
-
-
 def _reply_text(message) -> str:
 	"""取被回复消息的正文：管理员可回复一条含多条作者链接的消息再发命令。"""
 	replied = getattr(message, "reply_to_message", None)
@@ -109,57 +82,10 @@ def _reply_text(message) -> str:
 	return str(getattr(replied, "text", "") or getattr(replied, "caption", "") or "")
 
 
-def _links_in(text: str, *, allow_id: bool) -> list[str]:
-	"""从一段文本里取出作者主页链接；`allow_id` 控制裸数字是否算作者 ID。"""
-	urls = get_url(text)
-	if isinstance(urls, str):
-		urls = [urls]
-	links = [link for link in (_author_link(url) for url in urls) if link]
-	# 没有 http(s) 前缀的裸 ID / 简写链接，交给 _author_link 兜底
-	if not links and allow_id:
-		link = _author_link(text)
-		if link:
-			links.append(link)
-	return links
-
-
-def _author_links(args, reply_text: str = "") -> list[str]:
-	"""把命令参数 / 被回复正文里的所有作者 ID 归一化成 Pixiv 主页链接。
-
-	既支持空格分隔的多个参数（`/furryadd 123 456`），也支持逗号、顿号等
-	紧凑写法（`/furryadd 123,456`），还会扫描一段包含多个作者主页链接的
-	文本；结果按出现顺序按作者 ID 去重。
-	"""
-	links: list[str] = []
-	seen: set[str] = set()
-
-	def push(link: str) -> None:
-		author_id = get_id(link)
-		if not link or not author_id or author_id in seen:
-			return
-		seen.add(author_id)
-		links.append(link)
-
-	for arg in args or []:
-		raw = str(arg or "").strip()
-		if not raw:
-			continue
-		for chunk in _BATCH_SEPARATORS.split(raw):
-			for link in _links_in(chunk, allow_id=True):
-				push(link)
-
-	# 被回复的正文只认真正的作者链接，不把普通数字当作者 ID
-	for chunk in _BATCH_SEPARATORS.split(reply_text or ""):
-		for link in _links_in(chunk, allow_id=False):
-			push(link)
-
-	return links
-
-
 def _first_author_link(context: ContextTypes.DEFAULT_TYPE) -> str:
 	"""取命令的第一个参数并归一化成作者主页链接；没有参数返回空串。"""
 	args = context.args or []
-	return _author_link(args[0]) if args else ""
+	return normalize_author_link(args[0]) if args else ""
 
 
 async def black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -239,26 +165,11 @@ async def _admin_links(
 	user = update.effective_user
 	if message is None or user is None:
 		return None
-	links = _author_links(context.args, _reply_text(message))
+	links = extract_author_links(context.args, _reply_text(message))
 	if not links:
 		await message.reply_text(usage)
 		return None
 	return message, user, links
-
-
-async def _author_name(link: str) -> str:
-	"""抓一次作者名；失败只记日志（写名单不依赖网络，名单允许只记 ID）。"""
-	try:
-		author = await fetch(link)
-		return str(getattr(author, "author_name", "") or "")
-	except Exception:
-		logger.warning("抓取作者信息失败 link=%s", link, exc_info=True)
-		return ""
-
-
-def _list_name(store, author_id: str) -> str:
-	"""名单里没记名字时回落到作者 ID，回复 / 回执文案统一走这里。"""
-	return store.get_name(author_id) or author_id
 
 
 def _append_missing_names(lines: list[str], entries: list[tuple]) -> None:
@@ -279,42 +190,16 @@ def _append_receipt_failure(lines: list[str], failed: int) -> None:
 
 
 async def add_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/furryadd：管理员直接把作者写进兽人作者名单，回执留在中转频道。
-
-	支持批量：每个作者单独写名单、单独发一条中转回执；已在名单里的作者跳过，
-	不重复发回执。
-	"""
+	"""/furryadd：管理员直接把作者写进兽人作者名单，回执留在中转频道。"""
 	parsed = await _admin_links(
 		update, context, command="/furryadd", usage=ADD_FURRY_USAGE)
 	if parsed is None:
 		return
 	message, user, links = parsed
 
-	# 不做任何前置要求：不写申请记录、不占冷却，直接写名单
-	lists = get_lists()
-	added: list[tuple[str, str]] = []
-	existing: list[tuple[str, str]] = []
-	blacklisted: list[tuple[str, str]] = []
+	batch = await AdminAuthorService().add_furry(links, note=FURRY_NOTE)
 	receipt_failed = 0
-
-	for link in links:
-		author_id = get_id(link)
-		if lists.is_blacklisted(author_id):
-			blacklisted.append(
-				(author_id, _list_name(lists.blacklist, author_id)))
-			continue
-		if lists.is_furryauthor(author_id):
-			existing.append(
-				(author_id, _list_name(lists.furrylist, author_id)))
-			continue
-
-		# 只给真正要写入的作者抓名字：批量时省掉已存在作者的请求
-		name = await _author_name(link)
-		lists.add_furrylist(author_id, name=name, note=FURRY_NOTE)
-		added.append((author_id, name))
-
-		# 一个作者一条回执；回执复用核验通过的 receipt_text（没有申请记录，
-		# 会自动省掉「🈸 申请」那行），末尾加一行尾注，标明这次是管理员直接加的
+	for author_id, name in batch.added:
 		receipt = receipt_text(
 			ReviewResult("approved", author_id, name or author_id), user)
 		receipt += f"\n🛡 {FURRY_NOTE}"
@@ -323,81 +208,67 @@ async def add_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 	lines = [
 		f"✅ 已加入兽人作者名单：{name or author_id}（#a{author_id}）"
-		for author_id, name in added
+		for author_id, name in batch.added
 	]
 	lines += [
 		f"ℹ️ 已在兽人作者名单中，未重复写入：{name}（#a{author_id}）"
-		for author_id, name in existing
+		for author_id, name in batch.existing
 	]
-	if blacklisted:
+	if batch.blacklisted:
 		lines += [
 			f"⚠️ 已在黑名单中，未写入：{name}（#a{author_id}）"
-			for author_id, name in blacklisted
+			for author_id, name in batch.blacklisted
 		]
 		lines.append("黑名单优先于兽人作者名单：如需放行，请先把作者移出黑名单")
-	_append_missing_names(lines, added)
-	if added and not receipt_failed:
-		lines.append(f"中转频道已留下回执（{len(added)} 条）")
+	_append_missing_names(lines, batch.added)
+	if batch.added and not receipt_failed:
+		lines.append(f"中转频道已留下回执（{len(batch.added)} 条）")
 	_append_receipt_failure(lines, receipt_failed)
 	await message.reply_text("\n".join(lines))
 
 
 async def add_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/blackadd：管理员直接把作者写进黑名单，并下架频道里的历史分享。
-
-	支持批量：每个作者单独写名单、单独发一条中转回执；已在黑名单里的作者跳过，
-	不重复发回执。
-	"""
+	"""/blackadd：管理员直接把作者写进黑名单，并下架频道里的历史分享。"""
 	parsed = await _admin_links(
 		update, context, command="/blackadd", usage=ADD_BLACK_USAGE)
 	if parsed is None:
 		return
 	message, user, links = parsed
 
-	lists = get_lists()
-	added: list[tuple[str, str, str]] = []
-	existing: list[tuple[str, str]] = []
+	batch = await AdminAuthorService().add_black(
+		links,
+		takedown=lambda author_id: takedown_history(context, author_id),
+		note=BLACK_NOTE,
+	)
 	receipt_failed = 0
-
-	for link in links:
-		author_id = get_id(link)
-		if lists.is_blacklisted(author_id):
-			existing.append(
-				(author_id, _list_name(lists.blacklist, author_id)))
-			continue
-
-		name = await _author_name(link)
-		# 与核验通过一致：先移出兽人名单再加黑；写盘后再删历史分享，
-		# 删除失败不回头改名单，回执上给「重试删除」入口
-		lists.remove_furrylist(author_id)
-		lists.add_blacklist(author_id, name=name, note=BLACK_NOTE)
-		takedown = await takedown_history(context, author_id)
-		notice = takedown_notice(takedown)
-		added.append((author_id, name, notice))
-
-		retry = retry_takedown_keyboard(author_id) if takedown.failed else None
-		# 回执复用核验通过的 review_receipt（含「🗑️ 已删除」、省掉「🈸 申请人」），
-		# 末尾加一行尾注，标明这次是管理员直接拉黑的
+	added_notices: list[tuple[str, str, str]] = []
+	for item in batch.added:
+		notice = takedown_notice(item.takedown)
+		added_notices.append((item.author_id, item.name, notice))
+		retry = retry_takedown_keyboard(item.author_id) if item.takedown.failed else None
 		receipt = review_receipt(
-			BlacklistReview("approved", author_id, name or author_id), user, takedown)
+			BlacklistReview("approved", item.author_id, item.name or item.author_id),
+			user,
+			item.takedown,
+		)
 		receipt += f"\n🛡 {BLACK_NOTE}"
 		if not await send_transit_message(context, receipt, reply_markup=retry):
 			receipt_failed += 1
 
 	lines = [
 		f"✅ 已加入黑名单：{name or author_id}（#a{author_id}）"
-		for author_id, name, _ in added
+		for author_id, name, _ in added_notices
 	]
 	lines += [
 		f"ℹ️ 已在黑名单中，未重复写入：{name}（#a{author_id}）"
-		for author_id, name in existing
+		for author_id, name in batch.existing
 	]
-	_append_missing_names(lines, added)
-	if len(added) == 1:
-		if added[0][2]:
-			lines.append(added[0][2])
-	elif added:
-		for author_id, _, notice in added:
+	_append_missing_names(lines, added_notices)
+	if len(added_notices) == 1:
+		if added_notices[0][2]:
+			lines.append(added_notices[0][2])
+	elif added_notices:
+		for author_id, _, notice in added_notices:
 			if notice:
 				lines.append(f"#a{author_id} 下架结果：")
 				lines.append(notice)
@@ -424,35 +295,16 @@ def _remove_receipt(
 
 
 async def remove_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/furryremove：管理员把作者移出兽人作者名单（不拉黑、不删历史分享）。
-
-	支持批量：每个作者单独写名单、单独发一条中转回执；不在名单里的作者跳过，
-	不发回执。
-	"""
+	"""/furryremove：管理员把作者移出兽人作者名单（不拉黑、不删历史分享）。"""
 	parsed = await _admin_links(
 		update, context, command="/furryremove", usage=FURRY_REMOVE_USAGE)
 	if parsed is None:
 		return
 	message, user, links = parsed
 
-	lists = get_lists()
-	removed: list[tuple[str, str]] = []
-	missing: list[tuple[str, str]] = []
-	still_blacklisted = 0
+	batch = AdminAuthorService().remove_furry(links)
 	receipt_failed = 0
-
-	for link in links:
-		author_id = get_id(link)
-		if not lists.is_furryauthor(author_id):
-			missing.append(
-				(author_id, _list_name(lists.furrylist, author_id)))
-			continue
-
-		name = _list_name(lists.furrylist, author_id)
-		lists.remove_furrylist(author_id)
-		removed.append((author_id, name))
-		if lists.is_blacklisted(author_id):
-			still_blacklisted += 1
+	for author_id, name in batch.removed:
 		if not await send_transit_message(context, _remove_receipt(
 			"🐺 #兽人作者名单已移除", author_id, name, user,
 			footer=FURRY_REMOVE_FOOTER)):
@@ -460,79 +312,59 @@ async def remove_furry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 	lines = [
 		f"✅ 已移出兽人作者名单：{name}（#a{author_id}）"
-		for author_id, name in removed
+		for author_id, name in batch.removed
 	]
 	lines += [
 		f"ℹ️ 不在兽人作者名单中，跳过：{name}（#a{author_id}）"
-		for author_id, name in missing
+		for author_id, name in batch.missing
 	]
-	if still_blacklisted:
+	if batch.still_blacklisted:
 		lines.append(
-			f"其中 {still_blacklisted} 位仍在黑名单中，依然不能下载 / 分享")
-	if len(removed) > still_blacklisted:
+			f"其中 {batch.still_blacklisted} 位仍在黑名单中，依然不能下载 / 分享")
+	if len(batch.removed) > batch.still_blacklisted:
 		lines.append("移出的作者不再允许下载与分享；用户可重新申请收录")
 	_append_receipt_failure(lines, receipt_failed)
 	await message.reply_text("\n".join(lines))
 
 
 async def remove_black(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/blackremove：管理员解除拉黑；历史分享没删干净时先不放行。
-
-	支持批量：每个作者单独处理、单独发一条中转回执；不在黑名单里的作者跳过，
-	删除失败的那个作者保持拉黑。
-	"""
+	"""/blackremove：管理员解除拉黑；历史分享没删干净时先不放行。"""
 	parsed = await _admin_links(
 		update, context, command="/blackremove", usage=BLACK_REMOVE_USAGE)
 	if parsed is None:
 		return
 	message, user, links = parsed
 
-	lists = get_lists()
-	removed: list[tuple[str, str]] = []
-	missing: list[tuple[str, str]] = []
-	blocked: list[tuple[str, str, str]] = []
+	batch = await AdminAuthorService().remove_black(
+		links,
+		takedown=lambda author_id: takedown_history(context, author_id),
+	)
 	receipt_failed = 0
-
-	for link in links:
-		author_id = get_id(link)
-		if not lists.is_blacklisted(author_id):
-			missing.append(
-				(author_id, _list_name(lists.blacklist, author_id)))
-			continue
-
-		name = _list_name(lists.blacklist, author_id)
-		# 先处理完待重试的下架：还有删不掉的记录就不解除拉黑，
-		# 否则解除后「🔁 重试删除」会因作者已不在黑名单而拒绝执行
-		takedown = await takedown_history(context, author_id)
-		if takedown.failed:
-			blocked.append((author_id, name, takedown_notice(takedown)))
-			continue
-
-		lists.remove_blacklist(author_id)
-		removed.append((author_id, name))
-		notice = takedown_notice(takedown) if takedown.total else ""
+	for item in batch.removed:
+		notice = takedown_notice(item.takedown) if item.takedown.total else ""
 		if not await send_transit_message(context, _remove_receipt(
-			"🈲 #作者黑名单已解除", author_id, name, user,
+			"🈲 #作者黑名单已解除", item.author_id, item.name, user,
 			footer=BLACK_REMOVE_FOOTER, extra=notice)):
 			receipt_failed += 1
 
 	lines = [
-		f"✅ 已解除拉黑：{name}（#a{author_id}）"
-		for author_id, name in removed
+		f"✅ 已解除拉黑：{item.name}（#a{item.author_id}）"
+		for item in batch.removed
 	]
 	lines += [
 		f"ℹ️ 不在黑名单中，跳过：{name}（#a{author_id}）"
-		for author_id, name in missing
+		for author_id, name in batch.missing
 	]
-	for author_id, name, notice in blocked:
-		lines.append(f"⚠️ 未解除拉黑：{name}（#a{author_id}）")
+	for item in batch.blocked:
+		notice = takedown_notice(item.takedown)
+		lines.append(f"⚠️ 未解除拉黑：{item.name}（#a{item.author_id}）")
 		if notice:
 			lines.append(notice)
-	if removed:
+	if batch.removed:
 		lines.append(
 			"作者回到未收录状态，历史分享不会恢复；"
 			"如需恢复下载 / 分享，请用 /furryadd 或让用户重新申请")
-	if blocked:
+	if batch.blocked:
 		lines.append(
 			"请先在中转频道点「🔁 重试删除」，或稍后重新执行 /blackremove")
 	_append_receipt_failure(lines, receipt_failed)
