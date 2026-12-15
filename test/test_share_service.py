@@ -670,3 +670,68 @@ def test_public_share_bonus_caps_at_max_limit(tmp_path) -> None:
 	status = service.quotas.status(42)
 	assert status.bonus == 3
 	assert status.limit == 5
+
+
+def test_approve_transit_updates_file_id_and_records(tmp_path) -> None:
+	"""approve_transit：补写 file_id、写正式记录、摘掉中转记录。"""
+	service, cache, records = make_service(tmp_path, channels=("@novels",))
+	local = tmp_path / "novel.txt"
+	local.write_text("正文", encoding="utf-8")
+	cache.set(
+		"novel:1:txt", "",
+		file_name="a.txt", caption="标题", link="https://www.pixiv.net/novel/show.php?id=1",
+		author_id="456", author_name="作者A", score=5.0, tags=("Original",),
+		local_path=str(local),
+	)
+	records.record(
+		author_id="456", author_name="作者A", kind="novel", item_id="1",
+		messages=[("@transit", 900)], title="标题",
+	)
+
+	async def fake_upload(artifact, chat_id: str) -> tuple[int, str]:
+		return 1001, "NEW_FILE_ID"
+
+	result = run(service.approve_transit(
+		"https://www.pixiv.net/novel/show.php?id=1",
+		raw_caption=f"{share_service_module.TRANSIT_NOTICE}\n\n标题",
+		transit_chat_id="@transit",
+		transit_message_id=900,
+		upload=fake_upload,
+	))
+
+	assert result.status == "approved"
+	assert result.artifact is not None
+	assert result.artifact.file_id == "NEW_FILE_ID"
+	assert result.artifact.caption == "标题"
+	assert cache.get_valid("novel:1:txt").file_id == "NEW_FILE_ID"
+	assert [(r.chat_id, r.message_id) for r in records.by_author("456")] == [("@novels", 1001)]
+
+
+def test_reject_transit_and_discard_local(tmp_path) -> None:
+	"""reject_transit + discard_local：摘掉中转记录并清理本地文件与缓存路径。"""
+	service, cache, records = make_service(tmp_path)
+	local = tmp_path / "novel.txt"
+	local.write_text("正文", encoding="utf-8")
+	cache.set(
+		"novel:1:txt", "FILE_ID",
+		file_name="a.txt", caption="标题", link="https://www.pixiv.net/novel/show.php?id=1",
+		author_id="456", author_name="作者A", score=5.0, tags=("Original",),
+		local_path=str(local),
+	)
+	records.record(
+		author_id="456", author_name="作者A", kind="novel", item_id="1",
+		messages=[("@transit", 900)], title="标题",
+	)
+
+	rejected = service.reject_transit(
+		"https://www.pixiv.net/novel/show.php?id=1",
+		transit_chat_id="@transit",
+		transit_message_id=900,
+	)
+	assert rejected.cache_key == "novel:1:txt"
+	assert rejected.local_path == str(local)
+	assert records.by_author("456") == []
+
+	run(service.discard_local(rejected.cache_key, rejected.local_path))
+	assert not local.exists()
+	assert cache.get_valid("novel:1:txt").local_path == ""

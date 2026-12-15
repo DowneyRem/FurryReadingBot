@@ -227,8 +227,12 @@ def patch_transit(
 		author_id="456", author_name="作者A", kind="novel", item_id="1",
 		messages=[("@transit", 900)], title="标题")
 
-	monkeypatch.setattr(share_handler, "get_file_cache", lambda: cache)
-	monkeypatch.setattr(share_handler, "get_share_records", lambda: records)
+	service = ShareService(
+		cache=cache,
+		records=records,
+		policy=FakeAuthorPolicy(),
+	)
+	monkeypatch.setattr(share_handler, "ShareService", lambda: service)
 	# 固定模式 / 频道 / 评分阈值，不依赖本地 .env
 	monkeypatch.setattr(share_service_module, "SHARE_MODE", mode)
 	monkeypatch.setattr(share_service_module, "FURRY_READING", "@reading")
@@ -239,7 +243,6 @@ def patch_transit(
 		share_service_module,
 		"FURRY_READING_NEW_GROUP" if mode == "prod" else "TEST_GROUP",
 		group)
-	monkeypatch.setattr(share_handler, "AuthorPolicy", FakeAuthorPolicy)
 
 	async def fake_admin(update, context, action: str) -> bool:
 		return admin

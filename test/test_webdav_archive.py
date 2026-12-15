@@ -95,19 +95,14 @@ def test_archive_official_skips_when_no_source(monkeypatch) -> None:
 	assert fake.uploaded == []
 
 
-def test_schedule_delete_cached_uses_delete_local(monkeypatch, tmp_path: Path) -> None:
+def test_schedule_delete_cached_uses_delete_local(monkeypatch) -> None:
 	calls: list[dict] = []
 	monkeypatch.setattr(
 		share_module, "schedule_delete_local",
 		lambda context, **kwargs: calls.append(kwargs))
-	cache = FileCacheStore(path=tmp_path / "c.json", default_ttl_days=1)
-	local = tmp_path / "a.txt"
-	local.write_text("x", encoding="utf-8")
-	cache.set("novel:1:txt", "FILE_ID", local_path=str(local))
-	monkeypatch.setattr(share_module, "get_file_cache", lambda: cache)
 
 	share_module.schedule_delete_cached(
 		object(), kind="novel", item_id="1", file_type="txt")
 
-	# 不在 schedule_delete_cached 里查缓存；local_path 由 delete_local 自己解析
+	# 不在 schedule_delete_cached 里查缓存；local_path 由服务层 discard_local 解析
 	assert calls == [{"cache_key": "novel:1:txt"}]
