@@ -9,7 +9,7 @@
 	}
 
 产品语义：
-  - 每天基础 `AUTHOR_DOWNLOAD_DAILY_LIMIT` 次（默认 2），按 UTC+8 自然日重置；
+  - 每天基础 `AUTHOR_DOWNLOAD_DAILY_LIMIT` 次（默认 1），按 UTC+8 自然日重置；
   - 每次成功的公开分享给该用户当天 +`AUTHOR_DOWNLOAD_SHARE_BONUS`（默认 1）次；
   - 当天可用上限 = min(基础 + bonus * 分享奖励, `AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT`)（默认最多 5）；
   - 只保留当天的用户记录，跨天读盘 / 读写时自动清掉旧记录；
