@@ -29,6 +29,7 @@ from config import (
 )
 from policy.author import AuthorPolicy
 from sources.tags import is_furry
+from storage.download_quotas import DownloadQuotaStore, get_download_quotas
 from storage.file_cache import FileCacheStore, get_file_cache
 from storage.share_records import ShareRecordStore, get_share_records
 from utils.json import JsonDict
@@ -127,6 +128,7 @@ class ShareService:
 		mode: str | None = None,
 		score_threshold: float | None = None,
 		policy: AuthorPolicy | None = None,
+		quotas: DownloadQuotaStore | None = None,
 	) -> None:
 		self._cache = cache
 		self._policy = policy
@@ -136,6 +138,7 @@ class ShareService:
 		self._support_text = support_text
 		self._mode = mode
 		self._score_threshold = score_threshold
+		self._quotas = quotas
 
 
 	@property
@@ -157,6 +160,13 @@ class ShareService:
 		if self._policy is None:
 			self._policy = AuthorPolicy()
 		return self._policy
+
+
+	@property
+	def quotas(self) -> DownloadQuotaStore:
+		if self._quotas is None:
+			self._quotas = get_download_quotas()
+		return self._quotas
 
 
 	@property
@@ -360,6 +370,16 @@ class ShareService:
 			user_id=request.user_id,
 			user_name=request.user_name,
 		)
+		# 公开分享成功 → 当天「下载作者」额度 +1（当日有效，封顶见配额存储）
+		if request.public and request.user_id is not None:
+			try:
+				limit = self.quotas.add_share_bonus(request.user_id)
+				logger.info(
+					"公开分享奖励 #u%s 今日下载作者上限 %s 次",
+					request.user_id, limit)
+			except Exception:
+				# 奖励写入失败不影响已经完成的频道分享
+				logger.exception("公开分享奖励写入失败 #u%s", request.user_id)
 		logger.info(
 			"分享记录 %s 消息 %s 条，累计 %s 次（%s）",
 			share_key, len(targets), work.share_count,
