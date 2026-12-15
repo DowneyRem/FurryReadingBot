@@ -36,6 +36,7 @@ from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
 from infra.http import close_http
+from services.cache_service import install_fetch_cache
 from services.sync_service import SyncDataService, SyncResult
 
 
@@ -122,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
 		print("用法：python script/sync_linpx.py（不接受参数）", file=sys.stderr)
 		return FAILED
 	setup_logging()
+	install_fetch_cache()
 	try:
 		result = asyncio.run(_sync())
 	except KeyboardInterrupt:

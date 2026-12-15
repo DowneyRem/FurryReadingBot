@@ -9,16 +9,38 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 import aiohttp
 import requests
 
 from infra.files import save_json, save_json_sync
 
-if TYPE_CHECKING:
-	from storage.fetch_cache import FetchCacheStore
+
+class JsonCache(Protocol):
+	"""HTTP 请求缓存协议：infra 只认接口，不依赖 storage。"""
+
+	def get(self, key: str) -> Any | None: ...
+	def set(self, key: str, payload: Any) -> Any: ...
+	def remove(self, key: str) -> bool: ...
+
+
+JsonCacheGetter = Callable[[], JsonCache | None]
+_cache_getter: JsonCacheGetter | None = None
+_cache_peeker: JsonCacheGetter | None = None
+
+
+def set_json_cache(
+	getter: JsonCacheGetter | None,
+	*,
+	peeker: JsonCacheGetter | None = None,
+) -> None:
+	"""装配 HTTP 请求缓存提供者（由上层启动时注入；传 None 恢复直连模式）。"""
+	global _cache_getter, _cache_peeker
+	_cache_getter = getter
+	_cache_peeker = peeker if peeker is not None else getter
 
 
 logger = logging.getLogger(__name__)
@@ -96,23 +118,22 @@ async def _request(
 
 
 # ----- 请求缓存 -----
-def _cache() -> "FetchCacheStore | None":
-	"""取进程内请求缓存；不可用时返回 None，让请求降级为直连。
+def _cache() -> JsonCache | None:
+	"""取进程内请求缓存；未装配或不可用时返回 None，让请求降级为直连。
 
 	缓存坏了（JSON 损坏、磁盘只读）只该少一层加速，不能让下载整体失败，
 	所以这里连同后面的读写一起兜异常。
 	"""
+	if _cache_getter is None:
+		return None
 	try:
-		# 延迟导入：infra 只在真正要用缓存时才依赖 storage，避免导入期互相牵连
-		from storage.fetch_cache import get_fetch_cache
-
-		return get_fetch_cache()
+		return _cache_getter()
 	except Exception as error:
 		logger.warning("请求缓存不可用，本次直接请求：%s", error)
 		return None
 
 
-def _cached(cache: "FetchCacheStore", url: str) -> Any | None:
+def _cached(cache: JsonCache, url: str) -> Any | None:
 	try:
 		return cache.get(url)
 	except Exception as error:
@@ -120,7 +141,7 @@ def _cached(cache: "FetchCacheStore", url: str) -> Any | None:
 		return None
 
 
-def _remember(cache: "FetchCacheStore", url: str, data: Any) -> None:
+def _remember(cache: JsonCache, url: str, data: Any) -> None:
 	try:
 		cache.set(url, data)
 	except Exception as error:
@@ -131,14 +152,13 @@ def drop_cached_json(url: str) -> bool:
 	"""删掉某个 URL 的请求缓存，返回是否真的删了一条。
 
 	给「响应不能用」的场景用：例如 Pixiv 未登录时 R18 正文为空 / 章节被打码，
-	这份响应不能留给之后配好 Cookie 的请求。缓存没创建过时直接跳过，
+	这份响应不能留给之后配好 Cookie 的请求。缓存未装配或没创建过时直接跳过，
 	不为了一次删除先把缓存文件建出来。
 	"""
+	if _cache_peeker is None:
+		return False
 	try:
-		# 延迟导入：infra 只在真正要用缓存时才依赖 storage，避免导入期互相牵连
-		from storage.fetch_cache import peek_fetch_cache
-
-		cache = peek_fetch_cache()
+		cache = _cache_peeker()
 	except Exception as error:
 		logger.warning("请求缓存不可用，跳过清理：%s（%s）", url, error)
 		return False

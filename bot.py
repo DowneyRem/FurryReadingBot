@@ -20,6 +20,7 @@ from handlers import *
 from handlers.telegram import check_transit_rights, error_handler, setup_bot_commands
 from config import *
 from infra.http import close_http
+from services.cache_service import install_fetch_cache
 from services.packaging import clear_work_root
 from services.tag_service import check_vocabulary, install_tag_archive
 
@@ -140,6 +141,8 @@ def main() -> None:
 	# 标签接线：未识别写法 → data/unknown_tags.json（模型构造时自动留档）；
 	# 同时清掉词表已经认识的旧写法，补完 aliases 后无需人工销账
 	install_tag_archive()
+	# HTTP 请求缓存接线：infra.http 通过回调接入 storage.fetch_cache
+	install_fetch_cache()
 	
 	app = build_app()
 	logger.info("Bot 启动中……")
