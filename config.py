@@ -70,6 +70,12 @@ APPLY_COOLDOWN_HOURS = 24
 FURRY_REQUEST_TTL_DAYS = 90
 # 拉黑记录本身就是「作者本人申请下架」的凭据，比被拒的兽人作者申请留得更久
 BLACK_REQUEST_TTL_DAYS = 365
+# ⑧ 下载作者配额：每个 TG 用户每天可下载作者的基础次数；
+#    每次成功公开分享 +AUTHOR_DOWNLOAD_SHARE_BONUS 次（当日有效），
+#    当天总上限不得超过 AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT（按 UTC+8 自然日重置）
+AUTHOR_DOWNLOAD_DAILY_LIMIT = 2
+AUTHOR_DOWNLOAD_SHARE_BONUS = 1
+AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT = 5
 
 
 def config_errors() -> list[str]:

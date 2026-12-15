@@ -1,10 +1,22 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+
+
+# 每日配额按 UTC+8 自然日重置（不依赖系统 tzdata，固定 +8 偏移）
+UTC_PLUS_8 = timezone(timedelta(hours=8))
 
 
 def utc_now() -> datetime:
 	return datetime.now(timezone.utc)
+
+
+def utc8_now() -> datetime:
+	return datetime.now(UTC_PLUS_8)
+
+
+def utc8_today() -> date:
+	return utc8_now().date()
 
 
 def utc_now_iso() -> str:
