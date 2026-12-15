@@ -15,6 +15,7 @@ from keyboards import down_series_keyboard, share_novel_keyboard
 from services import (
 	DownloadArtifact,
 	DownloadForbiddenError,
+	DownloadQuotaExceededError,
 	DownloadService,
 	DownloadInvalidLinkError,
 	DownloadUnsupportedActionError,
@@ -41,6 +42,16 @@ def forbidden_text(status: str, author_name: str) -> str:
 	if status == "blacklisted":
 		return f"作者 {author_name} 已禁止通过本 Bot 下载与分享"
 	return f"作者 {author_name} 不在兽人作者名单中，暂不能下载与分享"
+
+
+def quota_text(error: DownloadQuotaExceededError) -> str:
+	"""下载作者次数用完时的用户提示：把当天规则和上限说清楚。"""
+	return (
+		f"今日下载作者次数已用完（{error.used}/{error.limit} 次）。"
+		f"每天可下载作者 {error.base_limit} 次，"
+		f"每公开分享一次可增加 {error.share_bonus} 次，"
+		f"最多 {error.max_limit} 次，请明天再试。"
+	)
 
 
 # 测试频道日志的标签：按下载动作区分单篇 / 系列 / 作者整包
@@ -104,7 +115,10 @@ async def download(
 
 	try:
 		# 下载阶段不上传 WebDAV：确认分享 / 中转放行后再归档长期区
-		outcome = await service.deliver(action, link, upload=send)
+		# 下载作者（dan）按 TG 用户扣减每日配额
+		outcome = await service.deliver(
+			action, link, upload=send,
+			user_id=user.id if user is not None else None)
 	except DownloadInvalidLinkError:
 		await reply(update, context, "请发送一个有效的小说、系列或作者链接。")
 		return
@@ -115,6 +129,9 @@ async def download(
 		# 落盘失败（磁盘满 / 无权限 / 路径被占）：infra 已经带 traceback 记了日志，
 		# 这里只回一句中文，不把 WinError / 服务器路径甩给用户
 		await reply(update, context, "生成文件失败（磁盘或权限问题），请稍后重试。")
+		return
+	except DownloadQuotaExceededError as e:
+		await reply(update, context, quota_text(e))
 		return
 	except DownloadForbiddenError as e:
 		await reply(update, context, forbidden_text(e.access.status, e.access.author_name))
