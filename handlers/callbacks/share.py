@@ -1,7 +1,7 @@
 """分享类 callback（Telegram 展示层）。
 
 用户侧：snp / sna / snn（公开 / 私密 / 拒绝分享）。
-中转频道：cfy（放行到兽人小说频道 + 群组）/ cfn（不通过，结掉卡片）。
+中转频道：cfy（按分享目标规则放行到正式频道）/ cfn（不通过，结掉卡片）。
 
 WebDAV：无临时区。仅在以下时机上传长期区（root/小说/年/月）：
   1. 用户公开 / 匿名分享且进入正式频道；
@@ -44,6 +44,14 @@ logger = logging.getLogger(__name__)
 FALLBACK_DIR = Path(__file__).resolve().parents[2] / "files" / "webdav"
 
 
+async def _upload_archive(service: WebDAVService, path: Path) -> str:
+	"""上传单个文件到长期区；失败抛异常，返回远端路径。"""
+	result = await service.upload(path)
+	if not result.ok:
+		raise RuntimeError(result.detail or "上传失败")
+	return str(result.remote_path or "")
+
+
 async def archive_official(
 	update: Update,
 	context: ContextTypes.DEFAULT_TYPE,
@@ -64,10 +72,8 @@ async def archive_official(
 	source = Path(local_path) if local_path else None
 	if source is not None and source.is_file():
 		try:
-			result = await service.upload(source)
-			if not result.ok:
-				raise RuntimeError(result.detail or "上传失败")
-			logger.info("WebDAV 本地源文件归档完成：%s", result.remote_path)
+			remote = await _upload_archive(service, source)
+			logger.info("WebDAV 本地源文件归档完成：%s", remote)
 			return
 		except Exception as error:
 			logger.warning(
@@ -84,10 +90,8 @@ async def archive_official(
 			filename or f"{item_id}.txt", max_len=120)
 		tg_file = await context.bot.get_file(file_id)
 		await tg_file.download_to_drive(custom_path=target)
-		result = await service.upload(target)
-		if not result.ok:
-			raise RuntimeError(result.detail or "上传失败")
-		logger.info("WebDAV 归档完成：%s", result.remote_path)
+		remote = await _upload_archive(service, target)
+		logger.info("WebDAV 归档完成：%s", remote)
 	except Exception as error:
 		logger.warning(
 			"WebDAV 归档失败 %s：%s", file_id, error, exc_info=True)
@@ -125,15 +129,6 @@ def _spawn(context: ContextTypes.DEFAULT_TYPE, coro) -> None:
 	if application is None:
 		return
 	application.create_task(coro)
-
-
-def schedule_archive(
-	update: Update,
-	context: ContextTypes.DEFAULT_TYPE,
-	**kwargs,
-) -> None:
-	"""后台上传长期区，不阻塞分享回执。"""
-	_spawn(context, archive_official(update, context, **kwargs))
 
 
 def schedule_delete_local(
@@ -175,11 +170,57 @@ def schedule_delete_cached(
 	item_id: str,
 	file_type: str,
 ) -> None:
-	"""按缓存 key 删本地源文件（拒绝 / 禁止分享时）。"""
+	"""按缓存 key 删本地源文件（拒绝 / 禁止分享时）；路径由 `delete_local()` 查缓存。"""
 	cache_key = FileCacheStore.make_key(kind, item_id, file_type)
-	cached = get_file_cache().get_valid(cache_key)
-	local = str(cached.local_path or "") if cached else ""
-	schedule_delete_local(context, cache_key=cache_key, local_path=local)
+	schedule_delete_local(context, cache_key=cache_key)
+
+
+async def send_share_document(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	chat_id: str,
+	cache_key: str,
+	file_id: str,
+	local_path: str,
+	filename: str | None,
+	caption: str,
+	reply_markup,
+) -> tuple[int, str]:
+	"""向一个目标上传分享文件；拿到新 file_id 时写回缓存，返回 (message_id, file_id)。"""
+	local = local_path or None
+	if local and not Path(local).is_file():
+		local = None
+	sent = await upload_file(
+		update, context,
+		file_id=file_id or None,
+		path=local,
+		filename=filename,
+		chat_id=chat_id,
+		caption=caption,
+		reply_markup=reply_markup,
+	)
+	current_file_id = file_id
+	if sent.file_id and not file_id:
+		get_file_cache().update_file_id(cache_key, sent.file_id)
+		current_file_id = sent.file_id
+	return sent.message_id, current_file_id
+
+
+def parse_share_data(data: str) -> tuple[str, str, str] | None:
+	"""解析 `{action};{kind};{item_id};{file_type}` 里的作品参数。"""
+	parts = data.split(";")
+	if len(parts) < 3:
+		return None
+	file_type = parts[3] if len(parts) > 3 else "txt"
+	return parts[1], parts[2], file_type
+
+
+def display_name(user) -> str:
+	"""Telegram 用户展示名；`user` 为空时返回空串。"""
+	if user is None:
+		return ""
+	return f"{user.first_name} {user.last_name if user.last_name else ''}".strip()
 
 
 def format_channels(channels: tuple[str, ...]) -> str:
@@ -203,24 +244,21 @@ async def share(
 		update: Update, context: ContextTypes.DEFAULT_TYPE,
 		*, data: str, public: bool) -> ShareResult | None:
 	"""把缓存中的文件分享到目标频道：成功返回结果，失败返回 None。"""
-	parts = data.split(";")
-	# data 如 "snp;{kind};{item_id};{file_type}"
-	if len(parts) < 3:
+	parsed = parse_share_data(data)
+	if parsed is None:
 		await reply(update, context, "分享参数不完整")
 		return None
 
-	kind, item_id = parts[1], parts[2]
-	file_type = parts[3] if len(parts) > 3 else "txt"
+	kind, item_id, file_type = parsed
 	query = update.callback_query
 	user = query.from_user if query else None
-	user_name = f"{user.first_name} {user.last_name if user.last_name else ''}".strip() if user else ""
 	request = ShareRequest(
 		kind=kind,
 		item_id=item_id,
 		file_type=file_type,
 		public=public,
 		user_id=user.id if user else None,
-		user_name=user_name,
+		user_name=display_name(user),
 	)
 
 	async def send(artifact, chat_id: str) -> int:
@@ -233,22 +271,17 @@ async def share(
 			if artifact.transit
 			else import_to_legado_keyboard(artifact.link)
 		)
-		file_id = artifact.file_id or None
-		local = artifact.local_path or None
-		if local and not Path(local).is_file():
-			local = None
-		sent = await upload_file(
+		message_id, _ = await send_share_document(
 			update, context,
-			file_id=file_id,
-			path=local,
-			filename=artifact.filename,
 			chat_id=chat_id,
+			cache_key=artifact.cache_key,
+			file_id=artifact.file_id,
+			local_path=artifact.local_path,
+			filename=artifact.filename,
 			caption=artifact.caption,
 			reply_markup=markup,
 		)
-		if sent.file_id and not artifact.file_id:
-			get_file_cache().update_file_id(artifact.cache_key, sent.file_id)
-		return sent.message_id
+		return message_id
 
 	result = await ShareService().share(request, upload=send)
 	if result.status == "inflight":
@@ -294,20 +327,24 @@ async def share(
 	return result
 
 
+async def _share_entry(
+		update: Update, context: ContextTypes.DEFAULT_TYPE,
+		*, data: str, public: bool) -> None:
+	result = await share(update, context, data=data, public=public)
+	if result is not None:
+		await reply(update, context, shared_text(result, public=public))
+
+
 async def share_public(
 		update: Update, context: ContextTypes.DEFAULT_TYPE,
 		*, data: str) -> None:
-	result = await share(update, context, data=data, public=True)
-	if result is not None:
-		await reply(update, context, shared_text(result, public=True))
+	await _share_entry(update, context, data=data, public=True)
 
 
 async def share_private(
 		update: Update, context: ContextTypes.DEFAULT_TYPE,
 		*, data: str) -> None:
-	result = await share(update, context, data=data, public=False)
-	if result is not None:
-		await reply(update, context, shared_text(result, public=False))
+	await _share_entry(update, context, data=data, public=False)
 
 
 async def share_reject(
@@ -317,16 +354,13 @@ async def share_reject(
 	if query is not None:
 		await query.edit_message_reply_markup(reply_markup=None)
 
-	parts = data.split(";")
-	if len(parts) < 3:
+	parsed = parse_share_data(data)
+	if parsed is None:
 		return
+	kind, item_id, file_type = parsed
 	# 拒绝分享：立刻删本地，不上传网盘
 	schedule_delete_cached(
-		context,
-		kind=parts[1],
-		item_id=parts[2],
-		file_type=parts[3] if len(parts) > 3 else "txt",
-	)
+		context, kind=kind, item_id=item_id, file_type=file_type)
 
 
 # ----- 中转频道核验：cfy / cfn -----
@@ -369,8 +403,7 @@ def transit_receipt(
 		f"🔗 {link}" if link else "🔗 （链接缺失）",
 	]
 	if user is not None:
-		user_name = f"{user.first_name} {user.last_name if user.last_name else ''}".strip()
-		lines.append(f"👤 操作人：{user_name}（#u{user.id}）")
+		lines.append(f"👤 操作人：{display_name(user)}（#u{user.id}）")
 	return "\n".join(lines)
 
 
@@ -394,7 +427,7 @@ def drop_transit_record(
 async def share_transit_approve(
 		update: Update, context: ContextTypes.DEFAULT_TYPE,
 		*, data: str) -> None:
-	"""cfy：把中转卡片里的作品发到兽人小说频道，并结掉卡片。"""
+	"""cfy：按当前分享目标规则放行中转作品，并结掉卡片。"""
 	if not await ensure_transit_admin(update, context, "cfy"):
 		return
 
@@ -425,35 +458,29 @@ async def share_transit_approve(
 	message = query.message if query else None
 	caption = official_caption(getattr(message, "caption", "") or "")
 	keyboard = import_to_legado_keyboard(str(cached.link or ""))
-	file_id = str(cached.file_id or "") or None
-	local = str(cached.local_path or "")
-	local_path = local if local and Path(local).is_file() else None
+	file_id = str(cached.file_id or "")
+	local_path = str(cached.local_path or "")
 	sent: list[tuple[str, int]] = []
 	failed: list[str] = []
 	for chat_id in targets:
 		try:
-			message_sent = await upload_file(
+			message_id, file_id = await send_share_document(
 				update, context,
-				file_id=file_id,
-				path=local_path,
+				chat_id=chat_id, cache_key=cache_key,
+				file_id=file_id, local_path=local_path,
 				filename=cached.file_name or None,
-				chat_id=chat_id,
-				caption=caption,
-				reply_markup=keyboard,
+				caption=caption, reply_markup=keyboard,
 			)
 		except Exception:
 			logger.exception(
 				"中转放行转发失败 %s:%s chat=%s", kind, item_id, chat_id)
 			failed.append(chat_id)
 			continue
-		if message_sent.file_id and not file_id:
-			get_file_cache().update_file_id(cache_key, message_sent.file_id)
-			file_id = message_sent.file_id
-		sent.append((chat_id, message_sent.message_id))
+		sent.append((chat_id, message_id))
 
 	if not sent:
 		await close_transit_message(
-			update, context, "转发到兽人小说频道失败，请稍后重试")
+			update, context, "转发到分享频道失败，请稍后重试")
 		return
 
 	# 中转放行 = 确认进入正式频道：上传 WebDAV 长期区后再删本地
@@ -473,6 +500,7 @@ async def share_transit_approve(
 		item_id=item_id,
 		messages=sent,
 		title=(caption.splitlines()[0] if caption else ""),
+		count=False,
 	)
 	drop_transit_record(kind, item_id, str(cached.author_id or ""), message)
 	receipt = transit_receipt(
@@ -502,9 +530,12 @@ async def share_transit_reject(
 			kind, item_id,
 			str(cached.author_id or "") if cached else "",
 			message)
-		# 未通过：不上传网盘，删本地
-		schedule_delete_cached(
-			context, kind=kind, item_id=item_id, file_type="txt")
+		# 未通过：不上传网盘，删本地（已有 cached 时不再重复查缓存）
+		schedule_delete_local(
+			context,
+			cache_key=cache_key,
+			local_path=str(cached.local_path or "") if cached else "",
+		)
 	await close_transit_message(
 		update, context,
 		transit_receipt(

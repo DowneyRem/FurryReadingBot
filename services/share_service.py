@@ -63,24 +63,18 @@ class ShareRequest:
 	public: bool = True
 	user_id: int | None = None
 	user_name: str = ""
-	# 作者优先取请求里的，其次取 file_id 缓存（下载时写入）
-	author_id: str = ""
-	author_name: str = ""
 	# 评分决定正式期的频道范围；None 表示还没评分，按低分处理
 	score: float | None = None
 
 
 @dataclass(frozen=True)
 class ShareArtifact:
-	kind: str
 	item_id: str
 	file_type: str
 	cache_key: str
 	file_id: str
 	filename: str
-	channels: tuple[str, ...]
 	caption: str
-	public: bool
 	# 作品链接：分享到频道后「添加本文至书架」按钮要用
 	link: str = ""
 	# 本地源文件：无 file_id 时分享直接上传；延迟删除前仍可用
@@ -286,8 +280,8 @@ class ShareService:
 
 		# 缓存由下载时写入：link / 作者 / 标签 / 评分都在里面
 		link = str(cached.link or "")
-		author_id = str(request.author_id or cached.author_id or "")
-		author_name = str(request.author_name or cached.author_name or "")
+		author_id = str(cached.author_id or "")
+		author_name = str(cached.author_name or "")
 		tags = tuple(cached.tags or ())
 
 		# 作品级判定：命中 Furry 才发正式频道，其余转中转频道人工核验
@@ -331,15 +325,12 @@ class ShareService:
 			request, cached, score, furry=not transit)
 		local_path = str(cached.local_path or "")
 		artifact = ShareArtifact(
-			kind=request.kind,
 			item_id=request.item_id,
 			file_type=request.file_type,
 			cache_key=cache_key,
 			file_id=str(cached.file_id or ""),
 			filename=cached.file_name or "",
-			channels=send_targets,
 			caption=caption,
-			public=request.public,
 			link=link,
 			local_path=local_path,
 			transit=transit,

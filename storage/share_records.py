@@ -94,21 +94,14 @@ class ShareRecordStore(JsonStore):
 		history = JsonDict()
 		if isinstance(raw_history, dict):
 			for chat_id, rows in raw_history.items():
-				cleaned = [
-					row for row in (
-						ShareRecordStore._normalize_message(item) for item in rows or [])
-					if row is not None
-				]
+				cleaned = ShareRecordStore._fresh_messages(rows)
 				if cleaned:
 					history[str(chat_id)] = cleaned
 		if not history:
 			return None
-		first, last = ShareRecordStore._span(history)
-		return JsonDict(
+		return ShareRecordStore._build_work(
 			title=str(info.get("title") or ""),
 			share_count=to_int(info.get("share_count")),
-			first_shared_at=first,
-			last_shared_at=last,
 			history=history,
 		)
 
@@ -124,6 +117,37 @@ class ShareRecordStore(JsonStore):
 			sent_at=sent_at,
 			user_id=to_str(info.get("user_id")),
 			user_name=str(info.get("user_name") or ""),
+		)
+
+	@staticmethod
+	def _fresh_messages(
+		rows: Iterable[Any], *, ttl_days: float | None = None,
+	) -> list[JsonDict]:
+		"""规范化消息行；传 `ttl_days` 时同时丢掉超期的行。"""
+		fresh: list[JsonDict] = []
+		for item in rows or []:
+			row = ShareRecordStore._normalize_message(item)
+			if row is None:
+				continue
+			if ttl_days is not None:
+				moment = parse_iso(row.sent_at)
+				if moment is None or is_older_than(moment, ttl_days):
+					continue
+			fresh.append(row)
+		return fresh
+
+	@staticmethod
+	def _build_work(
+		*, title: str, share_count: int, history: JsonDict,
+	) -> JsonDict:
+		"""统一拼作品节点；first / last 永远由 history 派生。"""
+		first, last = ShareRecordStore._span(history)
+		return JsonDict(
+			title=title,
+			share_count=share_count,
+			first_shared_at=first,
+			last_shared_at=last,
+			history=history,
 		)
 
 	@staticmethod
@@ -157,21 +181,15 @@ class ShareRecordStore(JsonStore):
 					continue
 				history = JsonDict()
 				for chat_id, rows in dict(work.history or {}).items():
-					fresh = [
-						row for row in rows
-						if (sent := parse_iso(row.sent_at)) is not None
-						and not is_older_than(sent, self.record_ttl_days)
-					]
+					fresh = self._fresh_messages(
+						rows, ttl_days=self.record_ttl_days)
 					if fresh:
 						history[str(chat_id)] = fresh
 				if not history:
 					continue
-				first, last = self._span(history)
-				author[work_key] = JsonDict(
+				author[work_key] = self._build_work(
 					title=str(work.title or ""),
 					share_count=to_int(work.share_count),
-					first_shared_at=first,
-					last_shared_at=last,
 					history=history,
 				)
 			if len(author) > 1:
@@ -270,8 +288,12 @@ class ShareRecordStore(JsonStore):
 		user_id: str | int | None = None,
 		user_name: str = "",
 		shared_at: str | None = None,
+		count: bool = True,
 	) -> JsonDict:
-		"""写入一次用户分享：share_count +1，每个频道追加一条消息。"""
+		"""写入分享消息；默认 share_count +1（一次用户分享只计一次）。
+
+		`count=False` 只追加频道消息（例如中转 cfy 放行，分享动作已经计过数）。
+		"""
 		author_key = to_str(author_id) or UNKNOWN_AUTHOR
 		work_key = self.make_key(kind, item_id)
 		stamp = shared_at or utc_now().strftime(ISO_FORMAT)
@@ -306,7 +328,8 @@ class ShareRecordStore(JsonStore):
 					user_name=str(user_name or ""),
 				))
 				history[chat_key] = rows
-			work["share_count"] = to_int(work.share_count) + 1
+			if count:
+				work["share_count"] = to_int(work.share_count) + 1
 			first, last = self._span(history)
 			work["first_shared_at"] = first or stamp
 			work["last_shared_at"] = last or stamp
