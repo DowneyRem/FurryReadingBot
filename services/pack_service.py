@@ -25,7 +25,7 @@ from datetime import date
 from pathlib import Path
 
 from infra.files import remove_file
-from script.webdav_export import collection_name, export as default_export
+from services.webdav_export_service import collection_name, export as default_export
 from storage.file_cache import FileCacheStore, get_file_cache
 from utils.time import utc_now
 
