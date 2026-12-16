@@ -10,8 +10,39 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+# 两个 job 都只读仓库：部署走 SSH + Secrets，不需要写 GITHUB_TOKEN 权限
+permissions:
+  contents: read
+
 jobs:
+  # 部署门禁：先跑全量测试，过了才允许 deploy（deploy 靠 needs: test 依赖它）。
+  # 测试默认不联网：真实 API 用例要 LINPX_LIVE / PIXIV_LIVE=1 才启用，
+  # 所以这里不注入任何 Secret，也不依赖 .env（用例自己 monkeypatch 配置）。
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # uv 按仓库 .python-version（3.12）装解释器；缓存 ~/.cache/uv 加速
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      # --no-sync：上一步已把 dev 组同步好，这里不再重复解析依赖
+      - name: Run tests
+        run: uv run --no-sync pytest test -q
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Deploy via SSH
