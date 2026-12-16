@@ -1,12 +1,12 @@
 """标签接线：sources 层发现未识别写法 → data/unknown_tags.json。
 
-`sources.tags` 只留一个回调位（`set_unknown_recorder`），本模块负责把它接到
-`storage.unknown_tags`。启动时调一次 `install_tag_archive()`，之后
-`Novel/Series/Author.__post_init__` 规范化标签时就会自动留档——
+`sources.tags` 只留回调位（`set_unknown_recorder` / `set_vocabulary_reload_hook`），
+本模块负责把它们接到 `storage.unknown_tags`。启动时调一次 `install_tag_archive()`，
+之后 `Novel/Series/Author.__post_init__` 规范化标签时就会自动留档——
 业务代码、新来源都不用再接第二处。
 
-装配时还会顺手清理旧留档：补完 `aliases` 的写法在下次启动就会被词表认出来，
-`purge_known_unknown_tags()` 把它们自动销账，不用人工再 `forget` 一遍。
+装配时还会顺手清理旧留档：补完 `aliases` 的写法在下次启动（或词表热加载成功）时
+就会被词表认出来，`purge_known_unknown_tags()` 把它们自动销账，不用人工再 `forget` 一遍。
 """
 
 from __future__ import annotations
@@ -14,7 +14,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
-from sources.tags import Vocabulary, get_vocabulary, normalize, set_unknown_recorder
+from sources.tags import (
+	Vocabulary,
+	get_vocabulary,
+	normalize,
+	set_unknown_recorder,
+	set_vocabulary_reload_hook,
+)
 from storage.unknown_tags import get_unknown_tags
 
 logger = logging.getLogger(__name__)
@@ -49,21 +55,30 @@ def check_vocabulary(vocab: Vocabulary | None = None) -> Vocabulary | None:
 def install_tag_archive() -> None:
 	"""把未识别写法的留档接到 data/unknown_tags.json（进程启动调用一次）。
 
-	装配后立即清理一次：词表已经认识的旧写法不再留在未识别表里。
+	装配后立即清理一次：词表已经认识的旧写法不再留在未识别表里；
+	同时注册词表热加载回调：运行期 `tags.toml` 变了并热加载成功后也会再清一次。
 	"""
 	set_unknown_recorder(get_unknown_tags().record)
+	set_vocabulary_reload_hook(_purge_after_vocabulary_reload)
 	removed = purge_known_unknown_tags()
 	if removed:
 		logger.info("未识别标签清理：词表已认识 %d 条，已销账", removed)
 
 
-def purge_known_unknown_tags(vocab: Vocabulary | None = None) -> int:
-	"""启动时清理：词表已经认识的写法从留档表移除，返回删掉的条数。
+def _purge_after_vocabulary_reload(vocab: Vocabulary) -> None:
+	"""词表热加载成功后：把 unknown_tags.json 里新词表已认识的写法销账。"""
+	removed = purge_known_unknown_tags(vocab)
+	if removed:
+		logger.info("词表热加载后清理已认识的未识别标签 %d 条", removed)
 
-	留档的键是 ``sources.tags.normalize()`` 后的写法；补完 ``aliases`` 后重启，
+
+def purge_known_unknown_tags(vocab: Vocabulary | None = None) -> int:
+	"""清理词表已经认识的写法（启动时 + 词表热加载后），返回删掉的条数。
+
+	留档的键是 ``sources.tags.normalize()`` 后的写法；补完 ``aliases`` 后，
 	这些写法就会出现在 ``vocabulary.alias_index`` 里，不必再人工 ``forget``。
 	species 别名自动扩展出的「人 / 兽人 / 獸人 / 獣人」写法同样在 ``alias_index`` 里，
-	所以也会在启动时和普通别名一起销账。
+	所以也会和普通别名一起销账。
 	词表不可用（缺失 / 损坏）时跳过清理，不影响启动。
 	"""
 	store = get_unknown_tags()

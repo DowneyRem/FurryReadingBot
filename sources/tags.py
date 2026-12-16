@@ -16,27 +16,29 @@
 errors 非空应阻断启动，warnings 打日志即可。改完词表跑
 `pytest test/test_tags.py -q`（含两份词表的守门用例）就能确认没写坏。
 
-运行时用 `get_vocabulary()` 拿进程内唯一实例（首次加载就把 errors / warnings 写进日志）。
+运行时用 `get_vocabulary()` 拿进程内唯一实例（首次加载就把 errors / warnings 写进日志）；
+`data/tags.toml` 的 mtime/size 变了会自动热加载，写坏时保留旧词表。
 
 接线方式：**数据入口一次搞定**。`sources.base` 的 `Novel/Series/Author.__post_init__`
 调用 `canonicalize_tags()` 把来源写法换成规范名——txt 头部、私聊文案、缓存、分享都自动生效，
 新代码不需要再接线。未识别写法的留档**不在这里写盘**：
 
-	set_unknown_recorder(fn)  由 services 启动时装配（services/tag_service.install_tag_archive）
-	                          装配时还会清掉词表已认识的旧留档
-	                          fn 为空时只打 debug 日志，sources 不 import storage
-	canonicalize_tags()       入口规范化：不截断；词表缺失 / 出错时原样返回，不阻断抓取
-	display_tags()            展示：排序 + 截断 + 未识别写法原样带出（业务侧要限流时用）
+	set_unknown_recorder(fn)    由 services 启动时装配（services/tag_service.install_tag_archive）
+	                            装配时还会清掉词表已认识的旧留档
+	set_vocabulary_reload_hook(fn) 同上装配：词表热加载成功后回调（如再清一次旧留档）
+	                            fn 为空时只打 debug 日志，sources 不 import storage
+	canonicalize_tags()         入口规范化：不截断；词表缺失 / 出错时原样返回，不阻断抓取
+	display_tags()              展示：排序 + 截断 + 未识别写法原样带出（业务侧要限流时用）
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import threading
 import tomllib
 import unicodedata
 from collections.abc import Callable, Iterable
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -482,15 +484,27 @@ def load_vocabulary(path: str | Path | None = None) -> Vocabulary:
 	return Vocabulary(data)
 
 
-@lru_cache(maxsize=1)
-def get_vocabulary() -> Vocabulary:
-	"""进程内共享一份词表：首次调用时加载 + 校验，之后只读。
+# ---------- 词表缓存与热加载 ----------
+# 缓存 Vocabulary + 来源文件指纹 (mtime_ns, size)：文件没变只做一次 stat，
+# 变了就重新 load_vocabulary()；只有加载成功才替换（写坏时保留旧词表）。
+_vocab_lock = threading.RLock()
+_vocab_cache: Vocabulary | None = None
+_vocab_stamp: tuple[int, int] | None = None
+_vocab_failed_stamp: tuple[int, int] | None = None
+VocabReloadHook = Callable[[Vocabulary], object]
+_vocab_reload_hook: VocabReloadHook | None = None
 
-	docs/08 §7 要求「只加载一次」；errors / warnings 在这里直接写日志，
-	启动流程通常用 `services.tag_service.check_vocabulary()` 一步完成自检。
-	文件缺失或 TOML 语法错误照旧抛异常（`lru_cache` 不会缓存异常）；
-	其中 TOML 写坏会先打一条 ERROR，文件不存在交给调用方按「未启用」降级。
-	"""
+
+def _vocab_file_stamp() -> tuple[int, int] | None:
+	"""词表文件指纹 (mtime_ns, size)；文件不存在 / stat 失败返回 None。"""
+	try:
+		stat = DEFAULT_PATH.stat()
+	except OSError:
+		return None
+	return (stat.st_mtime_ns, stat.st_size)
+
+
+def _load_vocabulary_for_cache() -> Vocabulary:
 	try:
 		vocab = load_vocabulary()
 	except VocabularyLoadError as exc:
@@ -503,6 +517,78 @@ def get_vocabulary() -> Vocabulary:
 	for warning in vocab.warnings:
 		logger.warning("标签词表：%s", warning)
 	return vocab
+
+
+def set_vocabulary_reload_hook(hook: VocabReloadHook | None) -> None:
+	"""装配词表热加载成功后的回调（services 启动时调用一次；传 None 清空）。
+
+	sources 不 import storage / services：清理 unknown_tags 之类的动作由上层在回调里做。
+	回调抛异常只记 warning，不影响新词表已经生效。
+	"""
+	global _vocab_reload_hook
+	_vocab_reload_hook = hook
+
+
+def _notify_vocabulary_reloaded(vocab: Vocabulary) -> None:
+	hook = _vocab_reload_hook
+	if hook is None:
+		return
+	try:
+		hook(vocab)
+	except Exception:
+		logger.warning("标签词表热加载回调执行失败", exc_info=True)
+
+
+def reset_vocabulary_cache() -> None:
+	"""清空进程内词表缓存（测试用）；下次 ``get_vocabulary()`` 会重新读文件。"""
+	global _vocab_cache, _vocab_stamp, _vocab_failed_stamp
+	with _vocab_lock:
+		_vocab_cache = None
+		_vocab_stamp = None
+		_vocab_failed_stamp = None
+
+
+def get_vocabulary() -> Vocabulary:
+	"""进程内共享一份词表；``data/tags.toml`` 变化时自动热加载。
+
+	- 文件没变（mtime_ns + size 相同）：直接返回缓存实例（只 stat，不重读 TOML）；
+	- 文件变了且加载成功：替换缓存并记 INFO，再调上层注册的回调
+	  （``set_vocabulary_reload_hook``，例如清理 unknown_tags.json）；
+	- 文件变了但加载失败（TOML 写坏 / 读到半截 / 编码错）：**保留旧词表**并记 ERROR，
+	  同一份坏文件不反复重试（等它再次变化再试），不让运行中的进程崩；
+	- 首次加载失败照旧抛异常（``VocabularyLoadError`` / ``FileNotFoundError``），
+	  交给启动流程 ``services.tag_service.check_vocabulary()`` 处理。
+	"""
+	global _vocab_cache, _vocab_stamp, _vocab_failed_stamp
+	with _vocab_lock:
+		stamp = _vocab_file_stamp()
+		if _vocab_cache is not None:
+			if stamp is None or stamp == _vocab_stamp:
+				return _vocab_cache
+			if stamp == _vocab_failed_stamp:
+				return _vocab_cache
+		try:
+			vocab = _load_vocabulary_for_cache()
+		except VocabularyLoadError:
+			_vocab_failed_stamp = stamp
+			if _vocab_cache is not None:
+				logger.error(
+					"标签词表热加载失败，继续使用旧词表（%d 个标签）",
+					len(_vocab_cache.tags))
+				return _vocab_cache
+			raise
+		reloaded = _vocab_cache is not None
+		_vocab_cache = vocab
+		_vocab_stamp = stamp
+		_vocab_failed_stamp = None
+		if reloaded:
+			logger.info("标签词表已热加载：%d 个标签", len(vocab.tags))
+			_notify_vocabulary_reloaded(vocab)
+		return vocab
+
+
+# 兼容旧的 lru_cache 风格调用：get_vocabulary.cache_clear()
+get_vocabulary.cache_clear = reset_vocabulary_cache  # type: ignore[attr-defined]
 
 
 # ---------- 展示与未识别记账 ----------
