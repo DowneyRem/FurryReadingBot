@@ -129,7 +129,7 @@ jobs:
             systemctl enable furryreadingbot-sync.timer
             systemctl enable furryreadingbot-linpx-sync.timer
 
-            # 6. 数据同步：先停写者，再复用 sync_data.sh
+            # 6. 数据同步：先停写者，再复用 sync_data.py
             #    （提交工作区 *.json → pull --rebase 带回本地推的 tags.toml → push）
             #    约束：只有服务器提交 *.json；本地只改 tags.toml；两边文件集合不相交。
 
@@ -159,7 +159,7 @@ jobs:
                 systemctl is-active --quiet "$1" || return 0
                 sleep 2
               done
-              echo "等待 $1 结束超时，继续同步（sync_data.sh 会靠 flock 串行）" >&2
+              echo "等待 $1 结束超时，继续同步（sync_data.py 会靠同步锁串行）" >&2
               return 1
             }
             wait_inactive furryreadingbot-sync.service || true
@@ -172,8 +172,8 @@ jobs:
               exit 1
             fi
 
-            # 与每小时同步共用 data/.git/sync.lock 的 flock；此时没有写者，提交/变基都安全
-            bash /root/FurryReadingBot/script/sync_data.sh
+            # 与每小时同步共用 data/.git/sync.lock 同步锁（flock / msvcrt）；此时没有写者，提交/变基都安全
+            /root/FurryReadingBot/.venv/bin/python /root/FurryReadingBot/script/sync_data.py
 
             # 同步后校验：不应留下冲突或未提交的跟踪文件（untracked 的 .bak / .lock 忽略）
             git -C "$DATA_DIR" diff --check

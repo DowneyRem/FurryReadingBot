@@ -5,7 +5,7 @@ Description=Run FurryReadingBot Linpx Sync daily
 Unit=furryreadingbot-linpx-sync.service
 # 每天 00:30（服务器本地时区）
 OnCalendar=*-*-* 00:30:00
-# 停机期间错过的会补跑；与每小时的数据同步靠 sync_data.sh 里的 flock 排队
+# 停机期间错过的会补跑；与每小时的数据同步靠 data/.git/sync.lock 同步锁排队
 Persistent=true
 
 [Install]

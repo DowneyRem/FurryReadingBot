@@ -7,8 +7,8 @@ After=network-online.target
 Type=oneshot
 User=root
 WorkingDirectory=/root/FurryReadingBot
-# 脚本内部等 flock 最多 60 秒；TimeoutStartSec 留出 git 执行时间
+# 脚本内部等同步锁最多 60 秒；TimeoutStartSec 留出 git 执行时间
 TimeoutStartSec=180
-ExecStart=/bin/bash /root/FurryReadingBot/script/sync_data.sh
+ExecStart=/root/FurryReadingBot/.venv/bin/python /root/FurryReadingBot/script/sync_data.py
 StandardOutput=journal
 StandardError=journal
