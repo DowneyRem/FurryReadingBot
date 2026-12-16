@@ -17,3 +17,9 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+# 让 console script（`uv run pytest` / `pytest.exe`）也能 import 仓库根目录的包：
+# 等价于 `python -m pytest`（后者会把当前目录加进 sys.path），
+# 否则 CI 里 `uv run pytest` 会在加载 test/conftest.py 时报找不到 sources。
+pythonpath = ["."]

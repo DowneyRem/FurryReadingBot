@@ -152,9 +152,11 @@ def test_artifact_link_comes_from_cache(tmp_path) -> None:
 
 def test_series_artifact_link_comes_from_cache(tmp_path) -> None:
 	service, cache, _records = make_service(tmp_path)
+	# 带命中 Furry 的标签：走正式频道分支，断言不依赖环境里有没有配 TRANSIT_CHANNEL
 	cache.set(
 		FileCacheStore.make_key("series", "9", "txt"), "FILE_ID",
 		author_id="456", author_name="作者A", score=5.0,
+		tags=("Furry",),
 		link="https://linpx.ink/pixiv/series/9")
 
 	result = run(service.share(
