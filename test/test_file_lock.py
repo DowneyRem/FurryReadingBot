@@ -70,7 +70,7 @@ def _kill(process: subprocess.Popen) -> None:
 def test_lock_file_is_hidden_and_not_a_json(tmp_path) -> None:
 	lock_path = lock_path_for(tmp_path / "authors.json")
 	assert lock_path == tmp_path / file_lock.LOCK_FILE_NAME
-	# sync_data.sh 用 `git add ':(glob)*.json'` 收数据，锁文件不能以 .json 结尾
+	# sync_data.py 用 `git add ':(glob)*.json'` 收数据，锁文件不能以 .json 结尾
 	assert not lock_path.name.endswith(".json")
 
 

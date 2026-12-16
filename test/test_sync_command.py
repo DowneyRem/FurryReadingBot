@@ -196,7 +196,7 @@ def test_sync_command_reports_failure(monkeypatch) -> None:
 def test_sync_command_reports_missing_script_without_fake_code(monkeypatch) -> None:
 	"""脚本缺失时 returncode 是 0：不能回「退出码 0」这种自相矛盾的话。"""
 	patch_service(
-		monkeypatch, SyncResult(False, "同步脚本不存在：/tmp/sync_data.sh"))
+		monkeypatch, SyncResult(False, "同步脚本不存在：/tmp/sync_data.py"))
 	update = FakeUpdate()
 
 	run(sync_command(update, FakeContext()))

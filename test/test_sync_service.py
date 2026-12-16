@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,11 +145,10 @@ def test_sync_runs_are_serialized(monkeypatch) -> None:
 
 
 def test_default_script_lives_in_script_dir() -> None:
-	"""平台不同、脚本不同，但都放在 script/ 下，与 sync_data.sh 一一对应。"""
+	"""同步脚本只有一份跨平台 Python，放在 script/ 下。"""
 	path = SYNC_SCRIPT
-	expected = "sync_data.ps1" if sync_service.IS_WINDOWS else "sync_data.sh"
 
-	assert path.name == expected
+	assert path.name == "sync_data.py"
 	assert path.parent.name == "script"
 	assert SyncDataService().script == path
 
@@ -254,7 +254,7 @@ class FakeProcess:
 		self.killed = True
 
 
-def test_run_script_uses_configured_shell_and_collects_output(monkeypatch) -> None:
+def test_run_script_uses_current_python_and_collects_output(monkeypatch) -> None:
 	captured: dict = {}
 
 	async def fake_exec(*args, **kwargs):
@@ -267,22 +267,16 @@ def test_run_script_uses_configured_shell_and_collects_output(monkeypatch) -> No
 	code, output = run(sync_service.run_script(HERE, timeout=5))
 
 	assert (code, output) == (0, "数据同步到私有仓库成功！")
-	assert captured["args"] == (*sync_service.SYNC_SHELL, str(HERE))
+	assert captured["args"] == (*sync_service.SYNC_COMMAND, str(HERE))
 	assert captured["kwargs"]["cwd"] == str(HERE.parent)
 	assert captured["kwargs"]["stderr"] == asyncio.subprocess.STDOUT
 
 
-def test_sync_shell_matches_platform() -> None:
-	"""Linux 走 bash + .sh；Windows 走 powershell + .ps1（没有 /bin/bash 可用）。"""
-	shell = sync_service.SYNC_SHELL
-
-	if sync_service.IS_WINDOWS:
-		assert shell[0] == "powershell.exe"
-		assert "-File" in shell
-		assert sync_service.SYNC_SCRIPT.suffix == ".ps1"
-	else:
-		assert shell == ("/bin/bash",)
-		assert sync_service.SYNC_SCRIPT.suffix == ".sh"
+def test_sync_command_uses_current_python() -> None:
+	"""脚本不再分平台：统一用当前解释器运行 script/sync_data.py。"""
+	assert sync_service.SYNC_SCRIPT.name == "sync_data.py"
+	assert sync_service.SYNC_SCRIPT.suffix == ".py"
+	assert sync_service.SYNC_COMMAND == (sys.executable,)
 
 
 def test_run_script_uses_new_session_outside_windows(monkeypatch) -> None:

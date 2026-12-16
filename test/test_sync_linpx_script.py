@@ -114,7 +114,9 @@ def test_main_rejects_arguments_without_running_sync(monkeypatch, capsys) -> Non
 	assert "不接受参数" in capsys.readouterr().err
 
 
-def test_sync_linpx_scripts_live_in_script_dir() -> None:
+def test_sync_scripts_live_in_script_dir() -> None:
+	"""数据同步脚本是跨平台 Python 一份；旧的 sh / ps1 已移除。"""
 	assert (mod.ROOT / "script" / "sync_linpx.py").is_file()
-	assert (mod.ROOT / "script" / "sync_linpx.sh").is_file()
-	assert (mod.ROOT / "script" / "sync_data.sh").is_file()
+	assert (mod.ROOT / "script" / "sync_data.py").is_file()
+	assert not (mod.ROOT / "script" / "sync_data.sh").exists()
+	assert not (mod.ROOT / "script" / "sync_linpx.sh").exists()
