@@ -31,6 +31,8 @@ def _isolated_store(
 		yield store
 	finally:
 		tags_module.set_unknown_recorder(None)
+		tags_module.set_vocabulary_reload_hook(None)
+		tags_module.reset_vocabulary_cache()
 
 
 def test_install_tag_archive_wires_recorder(_isolated_store: UnknownTagStore) -> None:
@@ -204,3 +206,32 @@ def test_recorder_not_installed_keeps_sources_clean(
 
 	assert canonicalize_tags(["未知A"]) == ["未知A"]
 	assert tag_service.unknown_tags() == {}
+
+
+def test_vocabulary_hot_reload_purges_newly_known_unknown_tags(
+	_isolated_store: UnknownTagStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""词表热加载成功后：unknown_tags.json 里新词表已认识的写法自动销账。"""
+	vocab_path = tmp_path / "tags.toml"
+	base = (
+		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+		'[Furry]\ngroup = "species"\norder = 10\n')
+	vocab_path.write_text(base, encoding="utf-8")
+	monkeypatch.setattr(tags_module, "DEFAULT_PATH", vocab_path)
+	tags_module.reset_vocabulary_cache()
+	try:
+		_isolated_store.record([
+			(normalize("旧别名"), "旧别名"),
+			(normalize("仍然未知"), "仍然未知"),
+		])
+		first = tag_service.get_vocabulary()
+		assert set(tag_service.unknown_tags()) == {"旧别名", "仍然未知"}
+
+		# 补上 aliases → 下一次 get_vocabulary() 热加载并触发清理
+		vocab_path.write_text(base + 'aliases = ["旧别名"]\n', encoding="utf-8")
+		reloaded = tag_service.get_vocabulary()
+
+		assert reloaded is not first
+		assert tag_service.unknown_tags() == {"仍然未知": 1}
+	finally:
+		tags_module.reset_vocabulary_cache()

@@ -575,7 +575,7 @@ def test_unknown_tags_write_failure_keeps_display(
 
 
 def test_get_vocabulary_loads_file_once(monkeypatch: pytest.MonkeyPatch) -> None:
-	"""模块级入口只读一次：lru_cache 命中后不再碰文件。"""
+	"""文件没变时复用缓存：两次调用只 load 一次（每次都只做 stat）。"""
 	if not DEFAULT_PATH.exists():
 		pytest.skip(f"词表不存在：{DEFAULT_PATH}")
 	calls: list[str | Path | None] = []
@@ -595,6 +595,62 @@ def test_get_vocabulary_loads_file_once(monkeypatch: pytest.MonkeyPatch) -> None
 	assert first is second
 	assert len(calls) == 1
 	assert not first.errors
+
+
+def test_get_vocabulary_reloads_when_file_changes(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""tags.toml 变了：下一次 get_vocabulary() 自动热加载成新词表。"""
+	path = tmp_path / "tags.toml"
+	path.write_text(
+		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+		'[Furry]\ngroup = "species"\norder = 10\n',
+		encoding="utf-8")
+	monkeypatch.setattr(tags_module, "DEFAULT_PATH", path)
+	tags_module.reset_vocabulary_cache()
+	try:
+		first = get_vocabulary()
+		assert get_vocabulary() is first
+
+		path.write_text(
+			'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+			'[Furry]\ngroup = "species"\norder = 10\naliases = ["新兽人别名"]\n',
+			encoding="utf-8")
+		reloaded = get_vocabulary()
+		assert reloaded is not first
+		assert "新兽人别名" in reloaded.alias_index
+	finally:
+		tags_module.reset_vocabulary_cache()
+
+
+def test_get_vocabulary_keeps_old_when_reload_fails(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+	"""热加载读到坏词表：保留旧词表并记 ERROR，同一份坏文件不重复重试；修好后能再加载。"""
+	path = tmp_path / "tags.toml"
+	valid = (
+		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+		'[Furry]\ngroup = "species"\norder = 10\n')
+	path.write_text(valid, encoding="utf-8")
+	monkeypatch.setattr(tags_module, "DEFAULT_PATH", path)
+	tags_module.reset_vocabulary_cache()
+	try:
+		first = get_vocabulary()
+
+		path.write_text("[Furry\nbroken = ", encoding="utf-8")
+		with caplog.at_level(logging.ERROR, logger="sources.tags"):
+			assert get_vocabulary() is first
+			assert get_vocabulary() is first
+		assert caplog.text.count("标签词表加载失败") == 1
+
+		path.write_text(
+			valid + '\n[Bear]\ngroup = "species"\norder = 20\nparents = ["Furry"]\n',
+			encoding="utf-8")
+		fixed = get_vocabulary()
+		assert fixed is not first
+		assert "Bear" in fixed.tags
+	finally:
+		tags_module.reset_vocabulary_cache()
 
 
 # ---------- 校验：ERROR ----------
