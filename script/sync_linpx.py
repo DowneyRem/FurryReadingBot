@@ -2,8 +2,7 @@
 
 供 Linux 上的 systemd timer 每天执行，也可以手动跑：
 
-	bash script/sync_linpx.sh          # Linux（自动用仓库内 .venv/bin/python）
-	python script/sync_linpx.py        # 任意平台
+	.venv/bin/python script/sync_linpx.py      # 任意平台（systemd 同样直接调它）
 
 与 Bot 里 `/sync linpx` 的区别：
   - 强制绕过 `FETCH_CACHE_TTL_HOURS` 请求缓存，每次都拉 Linpx 最新推荐；
@@ -13,7 +12,7 @@
 	0  成功（推荐作者没有新增 / 运营数据没有变动也算成功）
 	1  同步脚本缺失、超时、参数错误或未预期异常
 	6  Linpx 推荐作者抓取失败（本地已有数据仍会照常提交）
-	其它 透传 `script/sync_data.sh` 的退出码
+	其它 透传 `script/sync_data.py` 的退出码
 	     （2 等锁超时 / 3 git 操作失败 / 4 拉取失败 / 5 推送失败）
 """
 
@@ -44,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 OK = 0
 FAILED = 1
-# 与 sync_data.sh 的 1~5 错开：数据提交成功、只有 Linpx 抓取失败时返回 6
+# 与 sync_data.py 的 1~5 错开：数据提交成功、只有 Linpx 抓取失败时返回 6
 LINPX_FAILED = 6
 
 

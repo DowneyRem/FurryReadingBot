@@ -13,7 +13,7 @@ Bot 进程与独立脚本（如 ``script/sync_linpx.py``）同时写同一个 JS
 - 等锁有上限（``LOCK_TIMEOUT_SECONDS``），等不到抛 ``TimeoutError``，
   不静默继续写；
 - 锁文件是数据目录下的隐藏文件 ``.json_store.lock``：不匹配 ``*.json``，
-  不会被 ``script/sync_data.sh`` 的 ``git add ':(glob)*.json'`` 收走。
+  不会被 ``script/sync_data.py`` 的 ``git add ':(glob)*.json'`` 收走。
 """
 
 from __future__ import annotations

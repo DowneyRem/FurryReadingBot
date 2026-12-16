@@ -10,7 +10,7 @@
 
 推荐作者在 `/sync linpx` 与每天定时脚本里都会抓；两者都强制绕过
 `FETCH_CACHE_TTL_HOURS` 请求缓存，保证拿到 Linpx 最新推荐。
-`/sync data` 与服务器每小时数据同步只调 `script/sync_data.sh`，不联网、不碰名单。
+`/sync data` 与服务器每小时数据同步只调 `script/sync_data.py`，不联网、不碰名单。
 """
 
 from __future__ import annotations
