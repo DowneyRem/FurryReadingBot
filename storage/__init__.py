@@ -1,6 +1,6 @@
 """存储层：唯一的持久化层。
 
-只有 ``storage/`` 读写 JSON（``JsonStore`` 统一原子写、热加载、锁、prune），
+只有 ``storage/`` 读写 JSON（``JsonStore`` 统一原子写、热加载、跨进程锁、prune），
 上层只调用语义方法（``is_blacklisted()`` / ``get_valid()`` / ``set_status()``），
 换存储时只改这里，service 一行不用动。
 

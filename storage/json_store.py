@@ -1,8 +1,12 @@
-"""JSON 文件存储基类：原子写、mtime 热加载、进程内锁、prune 钩子。
+"""JSON 文件存储基类：原子写、mtime 热加载、跨进程锁、prune 钩子。
 
 各业务 Store（authors / furry_request / black_request / file_cache / share_records）
 只需要声明数据键、实现 ``_normalize``（必要时 ``_prune``），
 其余读写与并发细节全部复用这里。
+
+写保护：``self._lock`` 是可重入的跨进程锁（见 ``storage/file_lock.py``），
+“重载 → 改内存 → 整份重写”整个临界区都在锁内：Bot 与独立脚本
+（如 ``script/sync_linpx.py``）同时写同一个 JSON 时不会互相覆盖。
 """
 
 from __future__ import annotations
@@ -11,10 +15,10 @@ import json
 import logging
 import os
 import tempfile
-import threading
 from pathlib import Path
 from typing import Any, TypeVar
 
+from storage.file_lock import for_path as _lock_for_path
 from utils.json import JsonDict
 from utils.time import utc_now_iso
 
@@ -47,13 +51,15 @@ class JsonStore:
 	def __init__(self, path: str | Path, *, data_key: str | None = None) -> None:
 		self.path = Path(path)
 		self._data_key = data_key or self.DATA_KEY
-		self._lock = threading.RLock()
+		# 可重入的跨进程锁：各 Store 里所有 `with self._lock:` 自动带上进程间互斥
+		self._lock = _lock_for_path(self.path)
 		self._mtime: float = 0.0
 		self._items: JsonDict = JsonDict()
 		self.path.parent.mkdir(parents=True, exist_ok=True)
-		if not self.path.exists():
-			self._write_empty()
-		self.reload(force=True)
+		with self._lock:
+			if not self.path.exists():
+				self._write_empty()
+			self.reload(force=True)
 
 	# ----- 子类必须/可选覆写 -----
 	def _normalize(self, info: Any) -> JsonDict | None:
@@ -78,23 +84,24 @@ class JsonStore:
 
 	def _write_payload(self, payload: JsonDict) -> None:
 		"""原子写：同目录临时文件 + os.replace，避免半个 JSON。"""
-		self.path.parent.mkdir(parents=True, exist_ok=True)
 		text = json.dumps(payload, ensure_ascii=False, indent=4)
-		fd, tmp_name = tempfile.mkstemp(
-			prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent)
-		try:
-			with os.fdopen(fd, "w", encoding="utf-8") as f:
-				f.write(text)
-				f.flush()
-				os.fsync(f.fileno())
-			os.replace(tmp_name, self.path)
-		except Exception:
+		with self._lock:
+			self.path.parent.mkdir(parents=True, exist_ok=True)
+			fd, tmp_name = tempfile.mkstemp(
+				prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent)
 			try:
-				os.unlink(tmp_name)
-			except OSError:
-				pass
-			raise
-		self._mtime = self.path.stat().st_mtime
+				with os.fdopen(fd, "w", encoding="utf-8") as f:
+					f.write(text)
+					f.flush()
+					os.fsync(f.fileno())
+				os.replace(tmp_name, self.path)
+			except Exception:
+				try:
+					os.unlink(tmp_name)
+				except OSError:
+					pass
+				raise
+			self._mtime = self.path.stat().st_mtime
 
 	def _write_empty(self) -> None:
 		self._write_payload(self._payload())
