@@ -86,26 +86,16 @@ jobs:
             git fetch origin deploy
             git reset --hard origin/deploy
 
-            # 2. 部署/同步运营数据仓库（私有仓库）
+            # 2. 私有数据仓库：首次部署只做克隆
+            #    之后的数据同步统一放第 6 步（先停 Bot 再提交/变基）；
+            #    这里不做 stash / merge / checkout：服务器工作区的 *.json 是运行期数据，不能覆盖。
             DATA_DIR="/root/FurryReadingBot/data"
             PRIVATE_REPO_URL="https://oauth2:${PRIVATE_REPO_TOKEN}@github.com/${PRIVATE_REPO}.git"
 
             if [ ! -d "$DATA_DIR/.git" ]; then
-              echo "data 目录不存在或不是一个 Git 仓库，正在重新克隆私有数据仓库..."
+              echo "首次部署，正在克隆私有数据仓库..."
               rm -rf "$DATA_DIR"
               git clone "$PRIVATE_REPO_URL" "$DATA_DIR"
-            else
-              echo "安全更新私有数据仓库..."
-              cd "$DATA_DIR"
-
-              git fetch origin data
-              git stash || true
-              git merge origin/data --ff-only || {
-                echo "警告：远端私有仓库与本地数据存在冲突！放弃自动合并，以服务器本地数据为准。"
-                git merge --abort || true
-              }
-              git stash pop || true
-              cd /root/FurryReadingBot
             fi
 
             # 3. 安装并配置 uv 环境
@@ -127,7 +117,7 @@ jobs:
             fi
             python3 deploy/write_env.py
 
-            # 5. 安装 / 更新 systemd 服务（机器人 + 每小时数据同步 + 每天 Linpx 同步）
+            # 5. 安装 / 更新 systemd 服务（只装不启；重启统一放第 6 步数据同步之后）
             cp deploy/furryreadingbot.service /etc/systemd/system/furryreadingbot.service
             cp deploy/furryreadingbot-sync.service /etc/systemd/system/furryreadingbot-sync.service
             cp deploy/furryreadingbot-sync.timer /etc/systemd/system/furryreadingbot-sync.timer
@@ -136,13 +126,70 @@ jobs:
 
             systemctl daemon-reload
             systemctl enable furryreadingbot
-            systemctl restart furryreadingbot
             systemctl enable furryreadingbot-sync.timer
-            systemctl restart furryreadingbot-sync.timer
             systemctl enable furryreadingbot-linpx-sync.timer
-            systemctl restart furryreadingbot-linpx-sync.timer
 
-            # 6. 启动校验
+            # 6. 数据同步：先停写者，再复用 sync_data.sh
+            #    （提交工作区 *.json → pull --rebase 带回本地推的 tags.toml → push）
+            #    约束：只有服务器提交 *.json；本地只改 tags.toml；两边文件集合不相交。
+
+            # 首先装好兜底：不管后续成功失败，退出时都把 Bot 与定时器拉起来，并保留原始退出码
+            cleanup() {
+              rc=$?
+              trap - EXIT
+              systemctl start furryreadingbot >/dev/null 2>&1 || true
+              systemctl restart furryreadingbot-sync.timer >/dev/null 2>&1 || true
+              systemctl restart furryreadingbot-linpx-sync.timer >/dev/null 2>&1 || true
+              exit "$rc"
+            }
+            trap cleanup EXIT
+
+            # 先停定时器，防止同步期间又被触发
+            systemctl stop furryreadingbot-sync.timer furryreadingbot-linpx-sync.timer 2>/dev/null || true
+            for unit in furryreadingbot-sync.timer furryreadingbot-linpx-sync.timer; do
+              if systemctl is-active --quiet "$unit"; then
+                echo "定时器 $unit 未能停止，放弃本次数据同步" >&2
+                exit 1
+              fi
+            done
+
+            # 正在跑的 oneshot 让它自己结束（别打断中途的 git 操作）；最多等 120 秒
+            wait_inactive() {
+              for _ in $(seq 1 60); do
+                systemctl is-active --quiet "$1" || return 0
+                sleep 2
+              done
+              echo "等待 $1 结束超时，继续同步（sync_data.sh 会靠 flock 串行）" >&2
+              return 1
+            }
+            wait_inactive furryreadingbot-sync.service || true
+            wait_inactive furryreadingbot-linpx-sync.service || true
+
+            # Bot 是 *.json 的唯一运行期写者：停掉并确认真的停了，再动 data 仓库
+            systemctl stop furryreadingbot 2>/dev/null || true
+            if systemctl is-active --quiet furryreadingbot; then
+              echo "furryreadingbot 未能停止，放弃本次数据同步" >&2
+              exit 1
+            fi
+
+            # 与每小时同步共用 data/.git/sync.lock 的 flock；此时没有写者，提交/变基都安全
+            bash /root/FurryReadingBot/script/sync_data.sh
+
+            # 同步后校验：不应留下冲突或未提交的跟踪文件（untracked 的 .bak / .lock 忽略）
+            git -C "$DATA_DIR" diff --check
+            dirty=$(git -C "$DATA_DIR" status --porcelain --untracked-files=no)
+            if [ -n "$dirty" ]; then
+              echo "数据仓库同步后仍有未提交改动，部署失败：" >&2
+              echo "$dirty" >&2
+              exit 1
+            fi
+
+            systemctl start furryreadingbot
+            systemctl restart furryreadingbot-sync.timer
+            systemctl restart furryreadingbot-linpx-sync.timer
+            trap - EXIT
+
+            # 7. 启动校验
             sleep 5
             if ! systemctl is-active --quiet furryreadingbot; then
               echo "机器人服务启动失败，最近日志："
