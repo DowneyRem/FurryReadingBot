@@ -3,7 +3,7 @@
 供 `services/pack_service.py`（Bot `/pack`）与 `script/webdav_export.py`（本地 CLI）共用，
 不依赖 `telegram` 或 `script`。
 
-- **并发**：多个文件同时下载，`concurrency` 控制并发数（默认 4）。
+- **并发**：多个文件同时下载，`concurrency` 控制并发数（默认 `DEFAULT_CONCURRENCY`）。
 - **续传**：默认「续跑」——已完整的文件跳过，失败残留的 `.part`
   由 `WebDAVClient.download` 用 Range 接着下；重复执行即可补齐。
 - `no_zip=True` 只下载目录；`force=True` 清空整个合集目录（含 `.part`）重下。

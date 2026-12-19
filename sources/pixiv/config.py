@@ -29,7 +29,7 @@ GLOBAL_MIN_INTERVAL = 0.3
 REQUEST_JITTER = 0.2
 # 单账号连续请求多少次后轮换到下一个账号（避免短时间同时惊动所有账号）。
 MAX_REQUESTS_PER_ACCOUNT = 100
-# 单账号触发 429 限流后的默认冷却时间（秒）：15 分钟后自动恢复可用。
+# 单账号触发 429 限流后的默认冷却时间（秒）：到期后自动恢复可用。
 RATE_LIMIT_COOLDOWN = 900
 
 # 链接识别：只负责从文本里抓 ID，具体归一化在 source 层。

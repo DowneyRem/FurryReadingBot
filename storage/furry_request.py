@@ -1,6 +1,6 @@
 """兽人作者名单申请记录：JSON 文件存储，支持热加载。
 
-同一作者 1 天内只能申请一次（``config.APPLY_COOLDOWN_HOURS``）：
+同一作者在冷却期（``config.APPLY_COOLDOWN_HOURS``）内只能申请一次：
 ``last_apply_at`` 只记录「提交申请」的时间，审核改状态不会刷新它。
 
 已结束（通过 / 拒绝）的记录按 ``config.FURRY_REQUEST_TTL_DAYS`` 保留，

@@ -20,7 +20,7 @@ from utils.error_report import (
 
 logger = logging.getLogger(__name__)
 
-# 同一异常 10 分钟内只报一次，全局 1 小时最多 20 条
+# 同一异常按签名冷却去重，全局窗口内限制上报条数
 _error_reporter = ErrorReporter()
 # traceback 里可能带请求 URL / 登录态，上报前统一替换成 ***
 _ERROR_SECRETS = (BOT_TOKEN, PIXIV_COOKIE, WEBDAV_PASSWORD)

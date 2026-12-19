@@ -8,9 +8,9 @@
 - **同一用户同时只保留一条「等截图」**：已有别的作者的材料没交时，
   新受理返回 `material_open`，避免 `pending_material_for_user()` 认错作者。
 
-同一作者 1 天内只能申请一次（`config.APPLY_COOLDOWN_HOURS`，见
-`storage.black_request.BlackRequestStore.apply_remaining`）；
-冷却按「提交截图送审」算，只点受理不交截图不会占冷却（那条受理 30 分钟后作废）。
+同一作者在冷却期（`config.APPLY_COOLDOWN_HOURS`，见
+`storage.black_request.BlackRequestStore.apply_remaining`）内只能申请一次；
+冷却按「提交截图送审」算，只点受理不交截图不会占冷却（那条受理超过材料时限后作废）。
 
 Telegram 相关部分留在 handlers：
   - 本模块不 import telegram；
@@ -54,7 +54,7 @@ class BlacklistRequest:
 	author_id: str
 	author_name: str = ""
 	record: JsonDict | None = None
-	# status == "cooldown" 时还要等多少秒（同一作者 1 天只能申请一次）
+	# status == "cooldown" 时还要等多少秒（同一作者在 config.APPLY_COOLDOWN_HOURS 内只能申请一次）
 	# status == "material_open" 时是该用户另一条「等截图」还剩多少秒
 	remaining_seconds: float = 0.0
 	# status == "material_open" 时指向那条还没交截图的申请（别的作者）

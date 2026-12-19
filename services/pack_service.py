@@ -12,8 +12,8 @@ Telegram 上传与提示留在 handler（本模块不 import telegram）。
 合法年份：2 位 ``20-50``（→ 2020-2050），4 位 ``2020-2050``。
 
 缓存：成功后由调用方 ``remember()`` 写入 ``pack:<名称>``：
-已经走完的时间段永久有效；当前时间段（还在新增文件）只留 1 天，
-次日可重新打包。上传成功后由 handler 调 ``cleanup()`` 删除本地产物。
+已经走完的时间段永久有效；当前时间段（还在新增文件）只留 `CURRENT_PERIOD_TTL_DAYS`，
+过期后可重新打包。上传成功后由 handler 调 ``cleanup()`` 删除本地产物。
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ YEAR_MIN_4 = 2020
 YEAR_MAX_4 = 2050
 # Telegram Bot API 单文件上限；超过先提示，不上传
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-# 当前时间段（当年 / 当前半年 / 当前月）还在新增文件，缓存只留 1 天；
+# 当前时间段（当年 / 当前半年 / 当前月）还在新增文件，缓存只留 `CURRENT_PERIOD_TTL_DAYS`；
 # 已经走完的时间段不再变化，永久缓存。
 CURRENT_PERIOD_TTL_DAYS = 1
 CACHE_PREFIX = "pack"
@@ -98,7 +98,7 @@ class PackPeriod:
 		return self.year < current.year
 
 	def cache_ttl_days(self, today: date | None = None) -> float | None:
-		"""永久缓存返回 None；当前时间段（还在新增）返回 1 天。"""
+		"""永久缓存返回 None；当前时间段（还在新增）返回 `CURRENT_PERIOD_TTL_DAYS`。"""
 		if self.is_finished(today):
 			return None
 		return CURRENT_PERIOD_TTL_DAYS
@@ -240,7 +240,7 @@ class PackService:
 		self, period: PackPeriod, file_id: str, *,
 		filename: str = "",
 	) -> None:
-		"""打包成功后写缓存：已结束时间段永久，当前时间段 1 天。"""
+		"""打包成功后写缓存：已结束时间段永久，当前时间段按 `CURRENT_PERIOD_TTL_DAYS`。"""
 		if not file_id:
 			return
 		common = dict(

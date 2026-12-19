@@ -1,7 +1,7 @@
 """中转频道成员状态查询：管理员判定的 Telegram 适配器。
 
 管理员身份只来自 Telegram——`TRANSIT_CHANNEL` 的 `creator` / `administrator`。
-查询结果缓存 60 秒，避免每次点审核按钮都打一次 API；
+查询结果按 `CACHE_TTL` 缓存，避免每次点审核按钮都打一次 API；
 权限撤销的生效延迟最多也就是这个 TTL。
 """
 
@@ -38,7 +38,7 @@ async def get_transit_member_status(bot: Any, user_id: str | int) -> str | None:
 	try:
 		member = await bot.get_chat_member(TRANSIT_CHANNEL, int(key))
 	except Exception:
-		# 查询失败不缓存，避免一次抖动把管理员锁在外面 60 秒
+		# 查询失败不缓存，避免一次抖动把管理员锁在缓存有效期内
 		logger.warning(
 			"查询中转频道成员失败 chat=%s user=%s",
 			TRANSIT_CHANNEL, key, exc_info=True)
@@ -58,7 +58,7 @@ def clear_membership_cache(user_id: str | int | None = None) -> None:
 	"""清空成员状态缓存；传 `user_id` 只清该用户。
 
 	测试或手动改权限后立即生效用；新成员刚被授权时也用它，
-	否则最长 60 秒内还会被当成普通成员。
+	否则在缓存有效期内还会被当成普通成员。
 	"""
 	if user_id is None:
 		_cache.clear()

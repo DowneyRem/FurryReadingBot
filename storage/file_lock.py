@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-# 等锁上限：JSON 临界区只有毫秒级（重载 + 写几十 KB），5 秒足够；
+# 等锁上限（LOCK_TIMEOUT_SECONDS）：JSON 临界区只有毫秒级，这个上限足够；
 # 等不到通常是别的进程卡死，宁可抛错也不要静默继续写。
 LOCK_TIMEOUT_SECONDS = 5.0
 # 拿不到锁时的重试间隔（非阻塞轮询，便于支持超时与跨平台一致行为）

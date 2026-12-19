@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable
 # Telegram 单条消息上限 4096；留出抬头与省略标记的余量
 MAX_REPORT_CHARS = 3500
 OMITTED = "\n…（中间省略，完整 traceback 见 logs/bot.log）\n"
-# 同一异常签名 10 分钟内只报一次；全局 1 小时最多 20 条
+# 同一异常签名按冷却去重；全局窗口内限制上报条数
 SIGNATURE_COOLDOWN_SECONDS = 600.0
 GLOBAL_WINDOW_SECONDS = 3600.0
 GLOBAL_MAX_REPORTS = 20

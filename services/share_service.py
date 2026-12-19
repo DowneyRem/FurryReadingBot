@@ -413,7 +413,7 @@ class ShareService:
 			user_id=request.user_id,
 			user_name=request.user_name,
 		)
-		# 公开分享成功 → 当天「下载作者」额度 +1（当日有效，封顶见配额存储）
+		# 公开分享成功 → 当天「下载作者」额度按 AUTHOR_DOWNLOAD_SHARE_BONUS 增加（当日有效，封顶见配额存储）
 		if request.public and request.user_id is not None:
 			try:
 				limit = self.quotas.add_share_bonus(request.user_id)

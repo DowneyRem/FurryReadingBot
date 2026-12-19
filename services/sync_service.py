@@ -40,7 +40,7 @@ IS_WINDOWS = os.name == "nt"
 SYNC_SCRIPT = ROOT / "script" / "sync_data.py"
 SYNC_COMMAND = (sys.executable,)
 
-# 要大于脚本里等同步锁的 60 秒，避免排队时被 Python 先杀掉
+# 要大于脚本里等同步锁的超时，避免排队时被 Python 先杀掉
 SCRIPT_TIMEOUT = 300.0
 # 超时杀掉脚本后，留给「把已经产生的输出收回来」的时间；收不到就不再等
 TAIL_TIMEOUT = 5.0
@@ -167,8 +167,8 @@ class SyncDataService:
 		推荐作者抓取失败不阻止提交：本地已有的运营数据仍然要上传，
 		失败原因放在 `result.linpx` 里让 handler 提示。
 
-		`refresh_linpx=True` 只和 `import_author=True` 一起生效：跳过 24 小时
-		请求缓存，强制拉取 Linpx 最新推荐。Bot 的 `/sync linpx` 与定时任务
+		`refresh_linpx=True` 只和 `import_author=True` 一起生效：跳过请求缓存（`FETCH_CACHE_TTL_HOURS`）
+		并强制拉取 Linpx 最新推荐。Bot 的 `/sync linpx` 与定时任务
 		`script/sync_linpx.py` 都会打开这个开关；只提交数据的 `/sync data`
 		不经过这里。
 		"""

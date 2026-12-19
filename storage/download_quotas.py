@@ -9,9 +9,9 @@
 	}
 
 产品语义：
-  - 每天基础 `AUTHOR_DOWNLOAD_DAILY_LIMIT` 次（默认 1），按 UTC+8 自然日重置；
-  - 每次成功的公开分享给该用户当天 +`AUTHOR_DOWNLOAD_SHARE_BONUS`（默认 1）次；
-  - 当天可用上限 = min(基础 + bonus * 分享奖励, `AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT`)（默认最多 5）；
+  - 每天基础 `AUTHOR_DOWNLOAD_DAILY_LIMIT` 次，按 UTC+8 自然日重置；
+  - 每次成功的公开分享给该用户当天 +`AUTHOR_DOWNLOAD_SHARE_BONUS` 次；
+  - 当天可用上限 = min(基础 + bonus * 分享奖励, `AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT`)；
   - 只保留当天的用户记录，跨天读盘 / 读写时自动清掉旧记录；
   - 消费 / 退款都在进程内锁里完成，并发下载不会超出额度。
 """
@@ -110,7 +110,7 @@ class DownloadQuotaStore(JsonStore):
 	# ----- 写 -----
 
 	def consume(self, user_id: str | int) -> bool:
-		"""扣 1 次下载作者额度；额度不足返回 False（不写盘）。"""
+		"""扣一次下载作者额度；额度不足返回 False（不写盘）。"""
 		with self._lock:
 			self._maybe_reload()
 			self._prune()
@@ -130,7 +130,7 @@ class DownloadQuotaStore(JsonStore):
 			return True
 
 	def refund(self, user_id: str | int) -> None:
-		"""下载失败时归还 1 次额度；无记录或已是 0 时不写盘。"""
+		"""下载失败时归还一次额度；无记录或已是 0 时不写盘。"""
 		with self._lock:
 			self._maybe_reload()
 			self._prune()
@@ -145,7 +145,7 @@ class DownloadQuotaStore(JsonStore):
 			self._persist()
 
 	def add_share_bonus(self, user_id: str | int) -> int:
-		"""公开分享成功：当天奖励 +1 次；已达上限时不写盘。返回更新后的当天上限。"""
+		"""公开分享成功：当天奖励按 share_bonus 增加；已达上限时不写盘。返回更新后的当天上限。"""
 		with self._lock:
 			self._maybe_reload()
 			self._prune()

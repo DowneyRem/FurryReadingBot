@@ -1,6 +1,6 @@
 """用户侧申请 callback：af（告知后果 + 二次确认）/ afy（提交申请）。
 
-业务规则在 services.apply_service（含「同一作者 1 天只能申请一次」的冷却），
+业务规则在 services.apply_service（含申请冷却），
 管理核验在 handlers.callbacks.review，公共 Telegram 工具在 handlers.telegram。
 """
 
@@ -40,7 +40,7 @@ def apply_notice(author_name: str, author_id: str) -> str:
 
 
 def cooldown_text(author_name: str, author_id: str, remaining_seconds: float) -> str:
-	"""同一作者 1 天内只能申请一次：告诉用户还要等多久。"""
+	"""同一作者在冷却期内只能申请一次：告诉用户还要等多久。"""
 	name = author_name or author_id
 	return "\n".join([
 		"同一作者 1 天内只能申请一次",

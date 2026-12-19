@@ -1,4 +1,4 @@
-"""申请业务：链接解析、名单校验、重复待审、1 天 1 次冷却、写入申请记录、送审编排。
+"""申请业务：链接解析、名单校验、重复待审、申请冷却、写入申请记录、送审编排。
 
 Telegram 相关部分留在 handlers：
   - 本模块不 import telegram；
@@ -61,7 +61,7 @@ class ApplyInspection:
 	author_name: str
 	link: str
 	record: JsonDict | None = None
-	# status == "cooldown" 时还要等多少秒（同一作者 1 天只能申请一次）
+	# status == "cooldown" 时还要等多少秒（同一作者在 config.APPLY_COOLDOWN_HOURS 内只能申请一次）
 	remaining_seconds: float = 0.0
 	# 作者全部系列的标签（模型构造时已规范化为规范名）
 	tags: tuple[str, ...] = ()
@@ -244,7 +244,7 @@ class ApplyService:
 				record=record,
 			)
 
-		# 冷却同理：1 天内已经有人提过，就不再写记录、不再送中转
+		# 冷却同理：冷却期内已经有人提过，就不再写记录、不再送中转
 		remaining = self.furry_requests.apply_remaining(inspection.author_id)
 		if remaining > 0:
 			return ApplySubmission(

@@ -8,7 +8,7 @@
 
 key 为 author_id：一个作者一条记录，重复申请只累计 ``count``。
 「等截图」有时限（``config.BLACK_REQUEST_MATERIAL_TTL_MINUTES``），过期后要重新点申请。
-同一作者 1 天内只能申请一次（``config.APPLY_COOLDOWN_HOURS``）：冷却按
+同一作者在冷却期（``config.APPLY_COOLDOWN_HOURS``）内只能申请一次：冷却按
 ``last_apply_at``（提交截图送审的时间）算，只受理不交截图不受影响。
 
 互斥规则（由 ``services.blacklist_service`` 执行，Store 只提供查询）：
@@ -107,8 +107,8 @@ class BlackRequestStore(AuthorRequestStore):
 	) -> JsonDict:
 		"""开始 / 重新开始一次申请：回到「等截图」，清掉上一张图。
 
-		只是「受理」，还不算一次申请：``last_apply_at``（1 天冷却的起点）
-		要等截图送审时才刷新，否则没交截图被作废后还要白等一天。
+		只是「受理」，还不算一次申请：``last_apply_at``（冷却的起点）
+		要等截图送审时才刷新，否则没交截图被作废后还要白等整个冷却期。
 
 		如果上一条是**别人的**过期受理（窗口过时没人交图），这里会接手它：
 		``created_at`` / ``count`` 保留，上一位申请人记进 ``previous_user_id``，
@@ -158,7 +158,7 @@ class BlackRequestStore(AuthorRequestStore):
 				**record,
 				"photo_file_id": str(photo_file_id or ""),
 				"status": self.STATUS_REVIEW,
-				# 送审才算一次申请：1 天冷却从这里起算
+				# 送审才算一次申请：冷却从这里起算
 				"last_apply_at": now,
 				"updated_at": now,
 			})
