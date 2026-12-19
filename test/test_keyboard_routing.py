@@ -20,6 +20,7 @@ from keyboards import (
 	down_novel_series_keyboard,
 	down_series_keyboard,
 	import_to_legado_keyboard,
+	notice_confirm_keyboard,
 	review_black_keyboard,
 	review_furry_keyboard,
 	share_novel_keyboard,
@@ -45,6 +46,7 @@ def all_keyboards() -> list:
 		share_novel_keyboard("novel", "7"),
 		check_furry_keyboard(NOVEL_URL),
 		import_to_legado_keyboard(NOVEL_URL),
+		notice_confirm_keyboard("abcd1234"),
 	]
 
 
