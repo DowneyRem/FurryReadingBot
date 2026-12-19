@@ -5,9 +5,10 @@
 按钮只携带短 token（`ncy;token` / `ncn;token`），避免超过 Telegram 的
 callback_data 64 字节限制；重启或超时后确认按钮失效，需要重新发 `/notice`。
 
-收件人来自 `storage.bot_users`：`bot.py` 的 `TypeHandler`（group=-1）在收到
-私聊更新时把发起人记进 `data/users.json`。Telegram Bot API 不能列出所有私聊过
-Bot 的用户，所以名单只覆盖 Bot 上线后私聊过 Bot 的人。
+用户名单来自 `storage.bot_users`：`bot.py` 的 `TypeHandler`（group=-1）在收到
+私聊 / 群聊更新时把发起人记进 `data/users.json`，`type` 区分 `private` / `group`。
+Telegram Bot API 不能列出所有私聊过 Bot 的用户，群聊里出现过的人也未必私聊过
+Bot；`/notice` 只把公告私聊发给 `type == "private"` 的用户（群聊用户只留档）。
 
 权限与 `/sync`、`/pack` 一致：只认中转频道 `creator` / `administrator`
 （`AdminPolicy`，默认拒绝）。广播逐个发送并捕获预期错误（拉黑 / 未启动 /
@@ -31,6 +32,7 @@ from handlers.telegram import transit_admin_policy
 from handlers.telegram.admin import chat_type_name
 from keyboards import notice_confirm_keyboard
 from storage import get_bot_users
+from storage.bot_users import TYPE_GROUP, TYPE_PRIVATE
 
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,12 @@ NO_USERS = "ℹ️ 还没有记录到任何私聊用户，无法发送公告"
 SENDING = "⏳ 正在向 {total} 位用户发送公告…"
 SENT = "✅ 公告发送完成：成功 {ok} 人，失败 {failed} 人（共 {total} 人）"
 CONFIRM_TEXT = "📢 确认发送公告？\n收件人：{total} 位私聊用户"
+# 中间件记录的用户类型：私聊可被 /notice 私聊送达；群聊 / 超级群只留档
+CHAT_USER_TYPES = {
+	"private": TYPE_PRIVATE,
+	"group": TYPE_GROUP,
+	"supergroup": TYPE_GROUP,
+}
 
 
 @dataclass(frozen=True)
@@ -146,33 +154,41 @@ def parse_notice_text(message: Any) -> str:
 	return parts[1].strip()
 
 
-def remember_user(user: Any) -> bool:
-	"""把一位私聊用户写进名单；失败只记日志，绝不影响正常处理 update。"""
+def user_type_for_chat(chat: Any) -> str:
+	"""按聊天类型给出用户类型；频道等其它场景返回空串（不记录）。"""
+	return CHAT_USER_TYPES.get(chat_type_name(getattr(chat, "type", None)), "")
+
+
+def remember_user(user: Any, user_type: str = TYPE_PRIVATE) -> bool:
+	"""把一位用户写进名单；失败只记日志，绝不影响正常处理 update。"""
 	user_id = getattr(user, "id", "")
 	try:
 		return get_bot_users().remember(
 			str(user_id),
 			_user_name(user),
 			str(getattr(user, "username", "") or ""),
+			user_type,
 		)
 	except Exception:
-		logger.warning("记录私聊用户失败 user=%s", user_id, exc_info=True)
+		logger.warning("记录用户失败 user=%s", user_id, exc_info=True)
 		return False
 
 
 async def track_user(
 		update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""`TypeHandler`（group=-1）：记录私聊用户，供 `/notice` 群发。
+	"""`TypeHandler`（group=-1）：记录私聊 / 群聊用户，供 `/notice` 群发。
 
-	只记私聊里出现的人类用户；群聊 / 频道和机器人直接跳过。
+	只记人类用户；频道和机器人直接跳过。`type` 区分出现场景：
+	私聊 `private`、群聊 / 超级群 `group`；两者都出现过按 `private` 记。
 	"""
 	user = getattr(update, "effective_user", None)
 	chat = getattr(update, "effective_chat", None)
 	if user is None or getattr(user, "is_bot", False):
 		return
-	if chat_type_name(getattr(chat, "type", None)) != "private":
+	user_type = user_type_for_chat(chat)
+	if not user_type:
 		return
-	remember_user(user)
+	remember_user(user, user_type)
 
 
 def _retry_seconds(value: Any) -> float:
@@ -246,7 +262,7 @@ async def notice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		return
 
 	try:
-		user_ids = get_bot_users().user_ids()
+		user_ids = get_bot_users().user_ids(TYPE_PRIVATE)
 	except Exception:
 		logger.warning("读取公告用户名单失败", exc_info=True)
 		user_ids = []
