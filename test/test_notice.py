@@ -161,9 +161,11 @@ class FakeStore:
 	def __init__(self, user_ids: tuple[str, ...]) -> None:
 		self.ids = list(user_ids)
 		self.accesses = 0
+		self.requested_types: list[str | None] = []
 
-	def user_ids(self) -> list[str]:
+	def user_ids(self, user_type: str | None = None) -> list[str]:
 		self.accesses += 1
+		self.requested_types.append(user_type)
 		return list(self.ids)
 
 
@@ -268,6 +270,7 @@ def test_notice_shows_confirmation_buttons_without_sending(monkeypatch) -> None:
 
 	assert context.bot.attempts == []
 	assert store.accesses == 1
+	assert store.requested_types == ["private"]
 	text, kwargs = update.effective_message.replies[-1]
 	assert text == "📢 确认发送公告？\n收件人：2 位私聊用户"
 	assert "维护公告" not in text
@@ -487,25 +490,35 @@ def test_parse_notice_text(text: str, expected: str) -> None:
 		SimpleNamespace(text=text)) == expected
 
 
-def test_track_user_remembers_private_user(monkeypatch) -> None:
+@pytest.mark.parametrize(
+	("chat_type", "expected"),
+	[
+		("private", "private"),
+		("group", "group"),
+		("supergroup", "group"),
+	],
+)
+def test_track_user_remembers_with_chat_type(
+		monkeypatch, chat_type: str, expected: str) -> None:
 	calls: list[tuple] = []
 
 	class Store:
-		def remember(self, user_id, name="", username=""):
-			calls.append((user_id, name, username))
+		def remember(self, user_id, name="", username="", user_type="private"):
+			calls.append((user_id, name, username, user_type))
 			return True
 
 	monkeypatch.setattr(notice_module, "get_bot_users", lambda: Store())
 	update = FakeUpdate(
 		"你好",
-		user=FakeUser(user_id=7, first_name="张", last_name="三", username="Zhang"))
+		user=FakeUser(user_id=7, first_name="张", last_name="三", username="Zhang"),
+		chat_type=chat_type)
 
 	run(notice_module.track_user(update, FakeContext()))
 
-	assert calls == [("7", "张 三", "Zhang")]
+	assert calls == [("7", "张 三", "Zhang", expected)]
 
 
-def test_track_user_ignores_group_bot_and_missing_user(monkeypatch) -> None:
+def test_track_user_ignores_channel_bot_and_missing_user(monkeypatch) -> None:
 	calls: list[tuple] = []
 
 	class Store:
@@ -516,7 +529,7 @@ def test_track_user_ignores_group_bot_and_missing_user(monkeypatch) -> None:
 	monkeypatch.setattr(notice_module, "get_bot_users", lambda: Store())
 
 	run(notice_module.track_user(
-		FakeUpdate("hi", chat_type="supergroup"), FakeContext()))
+		FakeUpdate("hi", chat_type="channel"), FakeContext()))
 	run(notice_module.track_user(
 		FakeUpdate("hi", user=FakeUser(is_bot=True)), FakeContext()))
 	run(notice_module.track_user(
@@ -524,6 +537,20 @@ def test_track_user_ignores_group_bot_and_missing_user(monkeypatch) -> None:
 		FakeContext()))
 
 	assert calls == []
+
+
+def test_remember_user_passes_type(monkeypatch) -> None:
+	calls: list[tuple] = []
+
+	class Store:
+		def remember(self, *args):
+			calls.append(args)
+			return True
+
+	monkeypatch.setattr(notice_module, "get_bot_users", lambda: Store())
+
+	assert notice_module.remember_user(FakeUser(user_id=7), "group") is True
+	assert calls == [("7", "管理 员", "Admin", "group")]
 
 
 def test_remember_user_swallows_store_errors(monkeypatch) -> None:
