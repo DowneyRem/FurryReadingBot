@@ -1,8 +1,11 @@
 """数据同步脚本（跨平台，一份替代原 sync_data.sh / sync_data.ps1）。
 
-把 `<repo>/data` 的运营数据提交到私有仓库：只处理 `data/*.json`，按
-「提交 → `git pull --rebase` → `git push`」执行，内部用 `data/.git/sync.lock`
-互斥（POSIX `flock` / Windows `msvcrt` 字节锁）。只用标准库，不 import 项目模块。
+把 `<repo>/data` 的运营数据与私有仓库双向同步：只处理 `data/*.json` 的提交，
+固定按「提交 → `git pull --rebase` → push」执行。即使本地没有 `*.json` 变动
+也会 pull，把远端更新（如本地推的 `tags.toml`）带回工作区——文件 mtime 变了，
+Bot 的 JsonStore / 标签词表会自动热加载，不需要重启。内部用
+`data/.git/sync.lock` 互斥（POSIX `flock` / Windows `msvcrt` 字节锁）。
+只用标准库，不 import 项目模块。
 
 用法（任意目录）：
 
@@ -11,11 +14,11 @@
 
 退出码（与旧 .sh/.ps1 契约一致，`script/sync_linpx.py` 会透传）：
 
-	0  成功（没有数据变动也算成功）
+	0  成功（只拉取到远端更新 / 没有数据变动也算成功）
 	1  环境问题（data 目录 / .git / 锁文件打不开）
 	2  等待其他同步任务超时
 	3  git 操作失败（分支不是 data / 无法确定分支 / status / add / commit）
-	4  拉取远端失败（已尝试 rebase --abort；本地提交保留）
+	4  拉取远端失败（无本地提交时直接失败；有本地提交时已 rebase --abort 并保留）
 	5  推送到私有仓库失败
 """
 
@@ -40,6 +43,8 @@ BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 # 与 services/sync_service.py 的 SKIPPED_HINTS 对应：文案不要随意改
 SKIPPED_MESSAGE = "没有发现数据变动，跳过同步。"
+# 只拉取到远端更新时的文案；不能包含 SKIPPED_HINTS 里的子串
+PULLED_MESSAGE = "已拉取远端数据更新。"
 
 
 def _configure_stdio() -> None:
@@ -168,8 +173,28 @@ def _check_branch() -> int:
 	return 0
 
 
+def _current_head() -> str:
+	"""当前 HEAD 提交号；读不出来返回空串（只用来判断 pull 是否带来变化）。"""
+	result = _run_git(["rev-parse", "HEAD"], capture=True)
+	if result.returncode != 0:
+		return ""
+	return (result.stdout or "").strip()
+
+
+def _has_unpushed_commits() -> bool:
+	"""origin/data 之后是否还有本地提交（在 pull 之后调用，远端引用已刷新）。"""
+	unpushed = _run_git(
+		["log", "--oneline", f"origin/{SYNC_BRANCH}..HEAD"], capture=True)
+	return unpushed.returncode == 0 and bool((unpushed.stdout or "").strip())
+
+
 def _sync_locked() -> int:
-	"""持锁执行「提交 *.json → pull --rebase → push」，返回退出码。"""
+	"""持锁执行「提交 *.json → pull --rebase → push」，返回退出码。
+
+	顺序固定：先提交本地 *.json（工作区干净），再 pull --rebase（把远端更新
+	带回来并重放本地提交），最后只在有本地提交要推时 push。没有本地变更时
+	也要 pull，才能拿到远端更新（如本地推的 tags.toml）；两边都没变才跳过。
+	"""
 	status = _run_git(["status", "-s", "--", ":(glob)*.json"], capture=True)
 	if (status.stderr or "").strip():
 		print(status.stderr.rstrip(), file=sys.stderr, flush=True)
@@ -177,6 +202,7 @@ def _sync_locked() -> int:
 		_say("读取仓库状态失败。")
 		return 3
 
+	local_committed = False
 	if (status.stdout or "").strip():
 		_say("检测到本地有新的数据，正在提交...")
 		add = _run_git(["add", "--", ":(glob)*.json"])
@@ -190,20 +216,43 @@ def _sync_locked() -> int:
 		])
 		if commit.returncode != 0:
 			return 3
-	else:
-		unpushed = _run_git(
-			["log", "--oneline", f"origin/{SYNC_BRANCH}..HEAD"], capture=True)
-		if unpushed.returncode != 0 or not (unpushed.stdout or "").strip():
-			_say(SKIPPED_MESSAGE)
-			return 0
-		_say("没有新的数据变动，但本地有未推送的提交，继续推送。")
+		local_committed = True
 
+	# 无论有没有本地提交都要 pull：本地提交先落成 commit，工作区是干净的，
+	# 不依赖 rebase.autoStash（stash 会把运行期 JSON 暂时收走）。
+	head_before = _current_head()
 	pull = _run_git(["pull", "origin", SYNC_BRANCH, "--rebase"])
 	if pull.returncode != 0:
-		_say("拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。")
+		if local_committed:
+			_say("拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。")
+		else:
+			_say("拉取远端数据失败，本次同步已放弃。")
 		# 别把半截 rebase 留在仓库里；失败与否都不影响退出码
 		_run_git(["rebase", "--abort"], capture=True)
 		return 4
+	head_after = _current_head()
+	# 没有本地提交时 HEAD 变了，说明这次 pull 从远端带回了新提交。
+	remote_pulled = (
+		not local_committed
+		and bool(head_before)
+		and head_after != head_before)
+
+	needs_push = _has_unpushed_commits()
+	if not needs_push:
+		if remote_pulled:
+			_say(PULLED_MESSAGE)
+			return 0
+		if local_committed:
+			# 本地提交经 rebase 后已与远端一致（如补丁已被远端包含）
+			_say("数据同步到私有仓库成功！")
+			return 0
+		_say(SKIPPED_MESSAGE)
+		return 0
+
+	if not local_committed and not remote_pulled:
+		_say("没有新的数据变动，但本地有未推送的提交，继续推送。")
+	if remote_pulled:
+		_say(PULLED_MESSAGE)
 
 	push = _run_git(["push", "origin", SYNC_BRANCH])
 	if push.returncode != 0:
