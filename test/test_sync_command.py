@@ -121,7 +121,7 @@ def test_sync_command_reports_success(monkeypatch) -> None:
 
 
 def test_sync_command_defaults_to_data(monkeypatch) -> None:
-	"""省略参数时只提交运营数据：不发 Linpx 请求、提示文案也不提 Linpx。"""
+	"""省略参数时只同步运营数据：不发 Linpx 请求、提示文案也不提 Linpx。"""
 	service = patch_service(monkeypatch, SyncResult(True, "ok"))
 	update = FakeUpdate()
 

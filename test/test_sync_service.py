@@ -64,6 +64,18 @@ def test_sync_skipped_when_nothing_changed(monkeypatch) -> None:
 	assert result.skipped is True
 
 
+def test_sync_pulled_remote_is_not_skipped(monkeypatch) -> None:
+	async def fake_run(path, *, timeout):
+		return 0, "已拉取远端数据更新。"
+
+	patch_runner(monkeypatch, fake_run)
+
+	result = run(SyncDataService(HERE).sync())
+
+	assert result.ok is True
+	assert result.skipped is False
+
+
 def test_sync_failure_keeps_output_and_code(monkeypatch) -> None:
 	async def fake_run(path, *, timeout):
 		return 128, "fatal: unable to access remote"

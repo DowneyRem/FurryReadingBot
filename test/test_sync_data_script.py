@@ -1,4 +1,4 @@
-"""script.sync_data：跨平台同步脚本的提交 / 跳过 / 冲突 / 锁与退出码。
+"""script.sync_data：跨平台同步脚本的提交 / 拉取 / 跳过 / 冲突 / 锁与退出码。
 
 用临时裸仓库当 origin，验证真实 git 行为；不联网。
 
@@ -83,9 +83,11 @@ class GitSandbox:
 	def lock_path(self) -> Path:
 		return self.data / ".git" / "sync.lock"
 
-	def push_remote_change(self, content: str) -> None:
-		"""在 seed（代表远端）提交一次 `furry_authors.json` 改动并推送。"""
-		(self.seed / "furry_authors.json").write_text(content, encoding="utf-8")
+	def push_remote_change(
+		self, content: str, name: str = "furry_authors.json"
+	) -> None:
+		"""在 seed（代表远端）提交一次 `name` 改动并推送。"""
+		(self.seed / name).write_text(content, encoding="utf-8")
 		_git(self.seed, "add", ".")
 		_git(self.seed, "commit", "-m", "remote change")
 		_git(self.seed, "push", "origin", "data")
@@ -194,3 +196,78 @@ def test_push_failure_returns_5(sandbox: GitSandbox, capsys) -> None:
 
 	assert mod.main() == 5
 	assert "推送到私有仓库失败，请检查网络或凭据配置。" in capsys.readouterr().out
+
+
+def test_remote_update_is_pulled_without_local_changes(
+	sandbox: GitSandbox, capsys
+) -> None:
+	"""本地没有 *.json 变动时也要 pull：远端 tags.toml 会被带回工作区。"""
+	sandbox.push_remote_change('schema = 2\n# remote\n', name="tags.toml")
+
+	assert mod.main() == 0
+	out = capsys.readouterr().out
+	assert "已拉取远端数据更新。" in out
+	assert "没有发现数据变动" not in out
+	assert (sandbox.data / "tags.toml").read_text(encoding="utf-8") == (
+		"schema = 2\n# remote\n")
+	# 只拉取，不产生新的提交
+	latest = _git(
+		sandbox.origin, "log", "-1", "--format=%s", "data").stdout.strip()
+	assert latest == "remote change"
+
+
+def test_local_change_and_remote_change_are_merged_in_order(
+	sandbox: GitSandbox, capsys
+) -> None:
+	"""先 commit 再 pull --rebase：本地 JSON 与远端 tags.toml 都保留并推送。"""
+	(sandbox.data / "furry_authors.json").write_text(
+		'{"authors":{"1":{"name":"local"}}}', encoding="utf-8")
+	sandbox.push_remote_change('schema = 2\n# remote\n', name="tags.toml")
+
+	assert mod.main() == 0
+	out = capsys.readouterr().out
+	assert "检测到本地有新的数据，正在提交..." in out
+	assert "数据同步到私有仓库成功！" in out
+	assert '"local"' in (sandbox.data / "furry_authors.json").read_text(
+		encoding="utf-8")
+	assert "remote" in (sandbox.data / "tags.toml").read_text(encoding="utf-8")
+	subjects = _git(
+		sandbox.origin, "log", "--format=%s", "data").stdout.splitlines()
+	assert subjects[0].startswith("同步数据：")
+	assert subjects[1] == "remote change"
+	status = _git(
+		sandbox.data, "status", "--porcelain", "--untracked-files=no").stdout
+	assert status.strip() == ""
+
+
+def test_pull_failure_without_local_changes_returns_4(
+	sandbox: GitSandbox, capsys
+) -> None:
+	_git(
+		sandbox.data, "remote", "set-url", "origin",
+		str(sandbox.data.parent / "missing-origin.git"))
+
+	assert mod.main() == 4
+	out = capsys.readouterr().out
+	assert "拉取远端数据失败，本次同步已放弃。" in out
+	assert "本地提交仍然保留" not in out
+
+
+def test_unpushed_local_commit_is_pushed_without_new_changes(
+	sandbox: GitSandbox, capsys
+) -> None:
+	"""本地已有未推送提交：没有新数据时也 pull，然后补推。"""
+	(sandbox.data / "furry_authors.json").write_text(
+		'{"authors":{"9":{"name":"pending"}}}', encoding="utf-8")
+	_git(sandbox.data, "add", "furry_authors.json")
+	_git(
+		sandbox.data, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+		"commit", "-m", "local pending")
+
+	assert mod.main() == 0
+	out = capsys.readouterr().out
+	assert "没有新的数据变动，但本地有未推送的提交，继续推送。" in out
+	assert "数据同步到私有仓库成功！" in out
+	latest = _git(
+		sandbox.origin, "log", "-1", "--format=%s", "data").stdout.strip()
+	assert latest == "local pending"
