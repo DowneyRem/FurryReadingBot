@@ -9,7 +9,8 @@
 `/sync` 会传 `import_author=True`：先抓 Linpx 推荐作者合并进兽人作者名单，
 再跑脚本提交；服务器每天执行的 `script/sync_linpx.py` 也复用这里
 （`import_author=True, refresh_linpx=True`，强制绕过请求缓存拿当天最新推荐）。
-只提交运营数据的定时任务仍直接调 `script/sync_data.py`，不经过这里、不联网。
+只同步运营数据的定时任务仍直接调 `script/sync_data.py`，不经过这里；脚本不抓
+Linpx / Pixiv、不碰名单，但会通过 git 拉取 / 推送私有仓库。
 
 脚本只有一份，统一用当前解释器启动（`sys.executable`）：服务器是
 `.venv/bin/python`（systemd / 部署脚本同样），本地 Windows 是
@@ -57,7 +58,7 @@ class SyncResult:
 	"""一次数据同步的结果；handler 据此回复。
 
 	`linpx` 只在请求了推荐作者合并时才有值（`/sync` 手动触发）；
-	自动同步脚本不联网，保持 None。
+	自动同步脚本不抓 Linpx，保持 None。
 	"""
 
 	ok: bool

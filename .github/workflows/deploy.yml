@@ -130,7 +130,8 @@ jobs:
             systemctl enable furryreadingbot-linpx-sync.timer
 
             # 6. 数据同步：先停写者，再复用 sync_data.py
-            #    （提交工作区 *.json → pull --rebase 带回本地推的 tags.toml → push）
+            #    （有本地变更先提交 *.json → pull --rebase 总是执行，带回 tags.toml 等
+            #    远端更新 → 有本地提交时 push）
             #    约束：只有服务器提交 *.json；本地只改 tags.toml；两边文件集合不相交。
 
             # 首先装好兜底：不管后续成功失败，退出时都把 Bot 与定时器拉起来，并保留原始退出码

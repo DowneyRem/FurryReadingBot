@@ -6,7 +6,8 @@
   → `services/sync_service.py` 再执行 git 提交。
 
 这是推荐作者的统一入口：Bot 的 `/sync linpx` 与服务器每天执行的
-`script/sync_linpx.py` 都走这里；`script/sync_data.py` 本身不联网、也不碰名单。
+`script/sync_linpx.py` 都走这里；`script/sync_data.py` 只和私有数据仓库做 git
+同步（提交、pull、push），不抓 Linpx / Pixiv、也不碰名单。
 
 分层说明：**抓取在 `sources/`，落盘在 `storage/`，这里只排顺序。**
 所以本模块不 import `infra.http`、不拼 URL / headers。

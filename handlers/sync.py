@@ -1,16 +1,17 @@
-"""管理员命令：`/sync [data|linpx]` 把 `data/` 里的运营数据提交到私有仓库。
+"""管理员命令：`/sync [data|linpx]` 让 `data/` 与私有仓库双向同步。
 
 两种模式（参数大小写不敏感，省略参数等于 `data`）：
 
-  - `/sync`、`/sync data`：只提交运营数据，不联网；
-  - `/sync linpx`：先抓 Linpx 推荐作者并入兽人作者名单，再提交。
+  - `/sync`、`/sync data`：提交本地运营数据、拉取私有仓库远端更新并按需推送，不抓 Linpx；
+  - `/sync linpx`：先抓 Linpx 推荐作者并入兽人作者名单，再提交 / 拉取 / 推送。
 
 权限与 `/review` 一致：只认**中转频道**的 `creator` / `administrator`
 （`AdminPolicy`，默认拒绝）。这样改管理员只需在 Telegram 里调频道权限。
 
 推荐作者在 `/sync linpx` 与每天定时脚本里都会抓；两者都强制绕过
 `FETCH_CACHE_TTL_HOURS` 请求缓存，保证拿到 Linpx 最新推荐。
-`/sync data` 与服务器每小时数据同步只调 `script/sync_data.py`，不联网、不碰名单。
+`/sync data` 与服务器每小时数据同步只调 `script/sync_data.py`：提交本地运营数据、
+拉取远端更新并推送；不抓 Linpx / Pixiv、不碰名单。
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 MAX_OUTPUT = 1500
 # 非管理员的统一回复；与 `/review` 的措辞保持一致
 DENIED = "⚠️ 仅中转频道管理员可以同步运营数据"
-# 两种模式：data 只提交运营数据，linpx 先合并推荐作者再提交
+# 两种模式：data 只同步运营数据，linpx 先合并推荐作者再同步
 MODE_DATA = "data"
 MODE_LINPX = "linpx"
 DEFAULT_MODE = MODE_DATA
