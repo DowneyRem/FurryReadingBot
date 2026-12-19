@@ -4,7 +4,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from telegram import LinkPreviewOptions
+from telegram import LinkPreviewOptions, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
 	Application,
@@ -12,6 +12,7 @@ from telegram.ext import (
 	CommandHandler,
 	MessageHandler,
 	CallbackQueryHandler,
+	TypeHandler,
 	filters,
 	Defaults
 )
@@ -89,6 +90,9 @@ def build_app() -> Application:
 		.build()
 	)
 	
+	# 记录私聊用户（group=-1，先于业务 handler 执行），供 /notice 群发
+	app.add_handler(TypeHandler(Update, track_user), group=-1)
+
 	# 注册命令
 	app.add_handler(CommandHandler("start", start))
 	app.add_handler(CommandHandler("help", help_cmd))
@@ -100,6 +104,8 @@ def build_app() -> Application:
 	app.add_handler(CommandHandler("review", review))
 	app.add_handler(CommandHandler("sync", sync))
 	app.add_handler(CommandHandler("pack", pack))
+	# /notice：向记录过的私聊用户群发公告（仅中转频道管理员）
+	app.add_handler(CommandHandler("notice", notice))
 	app.add_handler(CommandHandler("black", black))
 	app.add_handler(CommandHandler("furry", furry))
 	# 管理员快捷方式：强制校验中转频道管理员后直接写名单，回执留在中转频道
