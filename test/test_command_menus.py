@@ -89,7 +89,7 @@ def make_member(user_id: int, *, is_bot: bool = False) -> SimpleNamespace:
 
 EXPECTED_ADMIN_COMMANDS = (
 	"start", "help", "down", "check", "promote",
-	"review", "sync", "pack",
+	"review", "sync", "notice", "pack",
 	"furryadd", "furryremove", "blackadd", "blackremove",
 )
 

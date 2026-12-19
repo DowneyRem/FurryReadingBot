@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 
-from telegram.ext import Application, ChatMemberHandler, CommandHandler
+from telegram.ext import Application, ChatMemberHandler, CommandHandler, TypeHandler
 
 import bot
 from config import CONCURRENT_UPDATES
@@ -112,3 +112,27 @@ def test_promote_command_is_registered(monkeypatch) -> None:
 	]
 
 	assert callbacks == [bot.promote_cmd]
+
+
+def test_notice_command_is_registered(monkeypatch) -> None:
+	"""/notice 必须有 handler：管理员群发公告只能靠它。"""
+	app = build_test_app(monkeypatch)
+	callbacks = [
+		handler.callback
+		for group in app.handlers.values()
+		for handler in group
+		if isinstance(handler, CommandHandler) and "notice" in handler.commands
+	]
+
+	assert callbacks == [bot.notice]
+
+
+def test_private_user_tracking_handler_is_registered(monkeypatch) -> None:
+	"""记录私聊用户的 TypeHandler 要在 group=-1 先于业务 handler 执行。"""
+	app = build_test_app(monkeypatch)
+	handlers = app.handlers.get(-1, [])
+
+	assert any(
+		isinstance(handler, TypeHandler) and handler.callback is bot.track_user
+		for handler in handlers
+	)

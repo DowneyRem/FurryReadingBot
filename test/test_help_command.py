@@ -94,6 +94,11 @@ def test_check_command_only_listed_in_admin_section() -> None:
 	assert "/check - 检测 Bot 权限" not in help_text(is_admin=False)
 
 
+def test_notice_command_only_listed_in_admin_section() -> None:
+	assert "/notice" in help_text(is_admin=True)
+	assert "/notice" not in help_text(is_admin=False)
+
+
 def test_promote_command_is_public() -> None:
 	"""/promote 面向中转频道成员，非管理员也要能看到用法。
 
