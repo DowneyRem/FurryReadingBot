@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from storage.author_list import ListManager, get_lists
+from storage.bot_users import BotUserStore, get_bot_users
 from storage.black_request import (
 	BlackRequestStore,
 	get_black_requests,
@@ -24,6 +25,7 @@ from storage.unknown_tags import UnknownTagStore, get_unknown_tags
 from storage.transit_members import TransitMemberStore, get_transit_members
 
 __all__ = [
+	"BotUserStore",
 	"BlackRequestStore",
 	"FetchCacheStore",
 	"FurryRequestStore",
@@ -31,6 +33,7 @@ __all__ = [
 	"TransitMemberStore",
 	"UnknownTagStore",
 	"get_black_requests",
+	"get_bot_users",
 	"get_fetch_cache",
 	"get_furry_requests",
 	"get_lists",
