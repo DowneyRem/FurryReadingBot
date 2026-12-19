@@ -1,8 +1,12 @@
 ﻿# 本地拉取 data 数据仓库（不改当前工作目录，不用 cd data / cd ..）。
-# 用法（在仓库任意目录）：.\script\pull_data.ps1
+# 用法（在仓库根目录）：.\script\pull_data.ps1
 # 只做 git pull --rebase origin data：把服务器提交的最新 *.json（以及远端 tags.toml）
 # 拉下来；不提交、不推送、不切换分支。
-# 注意：本文件保存为 UTF-8 带 BOM（Windows PowerShell 5.1 才正确显示中文）。
+# 不预检本地未提交修改（按文件分属约定 *.json 与 tags.toml 各自只由一边写，不会冲突）；
+# rebase 失败时保留现场、不自动 abort，按提示手动解决。
+
+# 注意：本文件保存为 UTF-8 带 BOM（Windows PowerShell 5.1 才正确显示中文；
+# PowerShell 7 同样能读，两种终端都可运行）。
 
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $ErrorActionPreference = 'Stop'
@@ -21,17 +25,6 @@ if ($LASTEXITCODE -ne 0 -or "$branch".Trim() -ne 'data') {
     exit 1
 }
 
-$dirty = git -C $dataDir status --porcelain --untracked-files=no
-if ($LASTEXITCODE -ne 0) {
-    Write-Output '读取 data 仓库状态失败。'
-    exit 1
-}
-if ($dirty) {
-    Write-Output 'data 仓库有未提交的修改，请先处理（改 tags.toml 就先把提交做完）再拉取：'
-    git -C $dataDir status --short --untracked-files=no
-    exit 1
-}
-
 $headBefore = "$(git -C $dataDir rev-parse --short HEAD)".Trim()
 $remoteBefore = ''
 try {
@@ -41,12 +34,14 @@ try {
 
 git -C $dataDir pull --rebase origin data
 if ($LASTEXITCODE -ne 0) {
-    # 冲突时别把半截 rebase 留在仓库里
+    # 不自动 rebase --abort：冲突现场留着，按提示手动解决
     if ((Test-Path -LiteralPath (Join-Path $dataDir '.git\rebase-merge')) -or
         (Test-Path -LiteralPath (Join-Path $dataDir '.git\rebase-apply'))) {
-        try { git -C $dataDir rebase --abort 2>$null } catch { }
+        Write-Output '拉取时 rebase 冲突，现场已保留在 data 仓库。'
+        Write-Output "解决冲突后执行：git -C `"$dataDir`" rebase --continue（放弃这次 rebase：git -C `"$dataDir`" rebase --abort）"
+    } else {
+        Write-Output '拉取失败，data 仓库未进入 rebase 状态，看上面的 git 报错处理后重试。'
     }
-    Write-Output '拉取失败，data 仓库保持原状。'
     exit 1
 }
 
