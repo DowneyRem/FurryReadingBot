@@ -59,6 +59,7 @@ ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
 
 	BotCommand("review", "推送待审核申请"),
 	BotCommand("sync", "同步运行数据"),
+	BotCommand("notice", "向所有用户发送公告"),
 	BotCommand("pack", "打包小说合集"),
 
 	BotCommand("furryadd", "添加兽人作者"),

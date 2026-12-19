@@ -5,6 +5,7 @@ from handlers.media import on_photo
 from handlers.admin import on_member_joined, promote_cmd
 from handlers.review import review
 from handlers.sync import sync
+from handlers.notice import notice, track_user
 from handlers.pack import pack
 from handlers.callbacks import button_callback
 
@@ -19,6 +20,8 @@ __all__ = [
 	"promote_cmd",
 	"review",
 	"sync",
+	"notice",
+	"track_user",
 	"pack",
 	"button_callback"
 ]
