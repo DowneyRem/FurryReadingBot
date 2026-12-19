@@ -217,9 +217,20 @@ def test_remote_update_is_pulled_without_local_changes(
 
 
 def test_local_change_and_remote_change_are_merged_in_order(
-	sandbox: GitSandbox, capsys
+	sandbox: GitSandbox, capsys, monkeypatch, tmp_path: Path
 ) -> None:
 	"""先 commit 再 pull --rebase：本地 JSON 与远端 tags.toml 都保留并推送。"""
+	# 模拟 CI / 新服务器：去掉全局 git 身份，rebase 重放本地提交仍要能成功。
+	# 保留 core.autocrlf（Windows 上克隆出的换行转换依赖它），只去掉 user.* 等配置。
+	autocrlf = _git(
+		ROOT, "config", "--get", "core.autocrlf", check=False).stdout.strip()
+	empty_config = tmp_path / "empty-gitconfig"
+	empty_config.write_text(
+		f"[core]\n\tautocrlf = {autocrlf}\n" if autocrlf else "",
+		encoding="utf-8")
+	monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_config))
+	monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 	(sandbox.data / "furry_authors.json").write_text(
 		'{"authors":{"1":{"name":"local"}}}', encoding="utf-8")
 	sandbox.push_remote_change('schema = 2\n# remote\n', name="tags.toml")
