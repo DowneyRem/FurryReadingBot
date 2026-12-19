@@ -38,9 +38,11 @@ LOCK_FILE_NAME = "sync.lock"
 LOCK_TIMEOUT_SECONDS = 60.0
 LOCK_RETRY_INTERVAL = 0.2
 
-# 提交身份只用于本次 commit（-c 临时传，不写进仓库配置）
+# 提交与 rebase 身份只用于本次命令（-c 临时传，不写进仓库配置）。
+# rebase 重放本地提交时也需要 committer 身份，CI / 新服务器可能没有全局 git 配置。
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+BOT_IDENTITY = ("-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}")
 # 与 services/sync_service.py 的 SKIPPED_HINTS 对应：文案不要随意改
 SKIPPED_MESSAGE = "没有发现数据变动，跳过同步。"
 # 只拉取到远端更新时的文案；不能包含 SKIPPED_HINTS 里的子串
@@ -210,8 +212,7 @@ def _sync_locked() -> int:
 			return 3
 		message = f"同步数据：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
 		commit = _run_git([
-			"-c", f"user.name={BOT_NAME}",
-			"-c", f"user.email={BOT_EMAIL}",
+			*BOT_IDENTITY,
 			"commit", "-m", message,
 		])
 		if commit.returncode != 0:
@@ -221,7 +222,7 @@ def _sync_locked() -> int:
 	# 无论有没有本地提交都要 pull：本地提交先落成 commit，工作区是干净的，
 	# 不依赖 rebase.autoStash（stash 会把运行期 JSON 暂时收走）。
 	head_before = _current_head()
-	pull = _run_git(["pull", "origin", SYNC_BRANCH, "--rebase"])
+	pull = _run_git([*BOT_IDENTITY, "pull", "origin", SYNC_BRANCH, "--rebase"])
 	if pull.returncode != 0:
 		if local_committed:
 			_say("拉取远端数据失败，本次同步已放弃（本地提交仍然保留）。")
