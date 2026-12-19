@@ -1,5 +1,10 @@
 """管理员命令 `/notice`：向 Bot 记录过的私聊用户群发公告。
 
+执行 `/notice <内容>` 时不会立刻发送：先回复带「✅ 发送 / ❌ 取消」按钮的
+确认卡片；点击发送后才真正群发，点击取消则丢弃。待发送内容存在进程内存里，
+按钮只携带短 token（`ncy;token` / `ncn;token`），避免超过 Telegram 的
+callback_data 64 字节限制；重启或超时后确认按钮失效，需要重新发 `/notice`。
+
 收件人来自 `storage.bot_users`：`bot.py` 的 `TypeHandler`（group=-1）在收到
 私聊更新时把发起人记进 `data/users.json`。Telegram Bot API 不能列出所有私聊过
 Bot 的用户，所以名单只覆盖 Bot 上线后私聊过 Bot 的人。
@@ -13,6 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import time
+from dataclasses import dataclass
 from typing import Any
 
 from telegram import Update
@@ -21,6 +29,7 @@ from telegram.ext import ContextTypes
 
 from handlers.telegram import transit_admin_policy
 from handlers.telegram.admin import chat_type_name
+from keyboards import notice_confirm_keyboard
 from storage import get_bot_users
 
 
@@ -30,12 +39,93 @@ logger = logging.getLogger(__name__)
 MAX_NOTICE_CHARS = 4096
 # 逐条发送之间的间隔：避免触碰 Telegram 群发速率限制
 NOTICE_INTERVAL_SECONDS = 0.05
+# 确认卡片有效期 / 同时保留的待确认公告上限
+CONFIRM_TTL_SECONDS = 300.0
+PENDING_MAX = 100
 DENIED = "⚠️ 仅中转频道管理员可以发送公告"
 USAGE = "用法：/notice <公告内容>（支持换行）"
 TOO_LONG = "⚠️ 公告内容过长（最多 {limit} 字）"
 NO_USERS = "ℹ️ 还没有记录到任何私聊用户，无法发送公告"
 SENDING = "⏳ 正在向 {total} 位用户发送公告…"
 SENT = "✅ 公告发送完成：成功 {ok} 人，失败 {failed} 人（共 {total} 人）"
+CONFIRM_TEXT = "📢 确认发送公告？\n收件人：{total} 位私聊用户"
+
+
+@dataclass(frozen=True)
+class PendingNotice:
+	"""一条等待管理员确认发送的公告。"""
+
+	admin_id: int
+	text: str
+	user_ids: tuple[str, ...]
+	expires_at: float
+
+
+_pending_notices: dict[str, PendingNotice] = {}
+
+
+def confirmation_text(total: int) -> str:
+	"""确认卡片文案：只显示标题与收件人数，不展示正文预览。"""
+	return CONFIRM_TEXT.format(total=total)
+
+
+def prune_pending_notices(now: float | None = None) -> None:
+	"""清掉过期的待确认公告。"""
+	current = time.monotonic() if now is None else now
+	for token, entry in list(_pending_notices.items()):
+		if entry.expires_at <= current:
+			_pending_notices.pop(token, None)
+
+
+def create_pending_notice(
+		admin_id: int, text: str, user_ids: list[str] | tuple[str, ...]) -> str:
+	"""保存一条待确认公告，返回短 token（用于按钮 callback_data）。"""
+	now = time.monotonic()
+	prune_pending_notices(now)
+	if len(_pending_notices) >= PENDING_MAX:
+		oldest = min(
+			_pending_notices, key=lambda key: _pending_notices[key].expires_at)
+		_pending_notices.pop(oldest, None)
+	token = secrets.token_hex(4)
+	while token in _pending_notices:
+		token = secrets.token_hex(4)
+	_pending_notices[token] = PendingNotice(
+		admin_id=int(admin_id),
+		text=text,
+		user_ids=tuple(str(item) for item in user_ids),
+		expires_at=now + CONFIRM_TTL_SECONDS,
+	)
+	return token
+
+
+def get_pending_notice(token: str) -> PendingNotice | None:
+	"""取一条待确认公告；不存在 / 已过期返回 None（过期条目顺手清掉）。"""
+	entry = _pending_notices.get(token)
+	if entry is None:
+		return None
+	if entry.expires_at <= time.monotonic():
+		_pending_notices.pop(token, None)
+		return None
+	return entry
+
+
+def pop_pending_notice(token: str) -> PendingNotice | None:
+	"""取出并移除一条待确认公告（确认 / 取消时调用）。"""
+	entry = get_pending_notice(token)
+	if entry is None:
+		return None
+	_pending_notices.pop(token, None)
+	return entry
+
+
+def discard_pending_notice(token: str) -> None:
+	"""丢弃一条待确认公告（创建确认卡片失败时清理）。"""
+	_pending_notices.pop(token, None)
+
+
+def clear_pending_notices() -> None:
+	"""清空全部待确认公告（测试 / 重启清理用）。"""
+	_pending_notices.clear()
 
 
 def _user_name(user: Any) -> str:
@@ -134,7 +224,7 @@ async def broadcast_notice(
 
 
 async def notice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/notice <内容>：仅中转频道管理员可用；向记录过的私聊用户群发公告。"""
+	"""/notice <内容>：仅管理员；先发确认按钮，确认后才群发公告。"""
 	message = update.effective_message
 	user = update.effective_user
 	if message is None or user is None:
@@ -164,16 +254,12 @@ async def notice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		await message.reply_text(NO_USERS)
 		return
 
-	status = await message.reply_text(SENDING.format(total=len(user_ids)))
-	ok, failed = await broadcast_notice(context.bot, user_ids, text)
-	report = SENT.format(ok=ok, failed=failed, total=len(user_ids))
-	logger.info(
-		"管理员发送公告 user=%s total=%s ok=%s failed=%s",
-		user.id, len(user_ids), ok, failed)
-	if status is not None:
-		try:
-			await status.edit_text(report)
-			return
-		except Exception:
-			logger.warning("编辑公告结果消息失败，改为新消息", exc_info=True)
-	await message.reply_text(report)
+	token = create_pending_notice(user.id, text, user_ids)
+	try:
+		await message.reply_text(
+			confirmation_text(len(user_ids)),
+			reply_markup=notice_confirm_keyboard(token),
+		)
+	except Exception:
+		discard_pending_notice(token)
+		raise

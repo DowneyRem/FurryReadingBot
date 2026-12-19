@@ -19,6 +19,7 @@ from handlers.callbacks.blacklist import (
 from handlers.callbacks.review import apply_approve, apply_reject
 from handlers.callbacks.download import download
 from handlers.callbacks.pack import pack_period
+from handlers.callbacks.notice import notice_cancel, notice_confirm
 from handlers.callbacks.share import (
 	share_private,
 	share_public,
@@ -40,8 +41,11 @@ CANCEL_ACTIONS = {
 # 中转频道核验按钮：handler 自己 answer，非管理员要弹窗提示且不能动卡片
 REVIEW_ACTIONS = {"rfy", "rfn", "rby", "rbn", "rbt", "cfy", "cfn"}
 
+# 公告确认 / 取消：handler 自己 answer（可能 show_alert），且未授权点击时不能先清掉按钮
+NOTICE_ACTIONS = {"ncy", "ncn"}
+
 # 其它需要 handler 自己 answer（可能带 show_alert）的 action
-SELF_ANSWER_ACTIONS = {"pk"}
+SELF_ANSWER_ACTIONS = {"pk"} | NOTICE_ACTIONS
 
 # action -> handler：keyboards.py 产出的 action 必须在这里或 CANCEL_ACTIONS 中
 HANDLERS = {
@@ -76,6 +80,9 @@ HANDLERS = {
 	"cfn": share_transit_reject,
 	# 管理员打包 WebDAV 合集：pk;2026 / pk;2026H1 / pk;2026H2
 	"pk": pack_period,
+	# 公告确认 / 取消
+	"ncy": notice_confirm,
+	"ncn": notice_cancel,
 }
 
 
@@ -102,7 +109,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 		return
 
 	try:
-		await query.edit_message_reply_markup(reply_markup=None)
+		if action not in NOTICE_ACTIONS:
+			await query.edit_message_reply_markup(reply_markup=None)
 		await handler(update, context, data=data)
 	except FileNotFoundError:
 		await reply(update, context, "抱歉，未找到生成的文件")

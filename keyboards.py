@@ -30,6 +30,16 @@ def confirm_black_keyboard(author_url: str) -> InlineKeyboardMarkup:
 	)
 
 
+def notice_confirm_keyboard(token: str) -> InlineKeyboardMarkup:
+	"""`/notice` 发送前的确认 / 取消按钮；`token` 指向进程内待发送内容。"""
+	return InlineKeyboardMarkup(
+		[[
+			InlineKeyboardButton(text="✅ 发送", callback_data=f"ncy;{token}"),
+			InlineKeyboardButton(text="❌ 取消", callback_data=f"ncn;{token}"),
+		]]
+	)
+
+
 def review_furry_keyboard(author_id: str | int) -> InlineKeyboardMarkup:
 	return InlineKeyboardMarkup(
 		[
