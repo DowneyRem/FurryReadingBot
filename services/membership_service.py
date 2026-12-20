@@ -34,7 +34,13 @@ from storage.activation_codes import (
 	normalize_code,
 )
 from storage.json_store import config_default
-from storage.members import MemberStore, get_members
+from storage.members import (
+	ACTION_ACTIVATE,
+	ACTION_GRANT,
+	ACTION_REDUCE,
+	MemberStore,
+	get_members,
+)
 from utils.json import JsonDict
 from utils.time import add_months, plan_days, utc_now
 
@@ -284,7 +290,8 @@ class MembershipService:
 			return ActivationResult(ACTIVATION_USED, code)
 		try:
 			self.members.set_expires_at(
-				user_id, expires, plan_months=plan, now=now)
+				user_id, expires, plan_months=plan, now=now,
+				action=ACTION_ACTIVATE, code=code, months=plan)
 		except Exception:
 			self.codes.release(code)
 			raise
@@ -302,8 +309,10 @@ class MembershipService:
 
 	# ----- 人工赠送 / 查询 -----
 
-	def grant(self, user_id: str | int, months: int) -> GrantResult:
-		"""管理员手动加减会员：正数加、负数扣（按固定天数）。
+	def grant(
+			self, user_id: str | int, months: int, *,
+			by: str | int = "") -> GrantResult:
+		"""管理员手动加减会员：正数加、负数扣（按固定天数）；``by`` 记操作管理员。
 
 		扣减后到期时间 <= 现在即视为到期：``expires_at`` 记成当前时间、档位归 0。
 		"""
@@ -317,11 +326,12 @@ class MembershipService:
 		if plan > 0:
 			expires = next_expires_at(previous, plan, now)
 			self.members.set_expires_at(
-				user_id, expires, plan_months=plan, now=now)
+				user_id, expires, plan_months=plan, now=now,
+				action=ACTION_GRANT, operator=str(by), months=plan)
 			days = plan_days(plan)
 			logger.info(
-				"手动加会员 user=%s months=%s days=%s expires=%s",
-				user_id, plan, days, expires.isoformat())
+				"手动加会员 user=%s months=%s days=%s expires=%s by=%s",
+				user_id, plan, days, expires.isoformat(), by)
 			return GrantResult(
 				GRANT_OK,
 				expires_at=expires,
@@ -346,10 +356,11 @@ class MembershipService:
 			plan_months = int(status.plan_months or PLAN_NONE)
 			active = True
 		self.members.set_expires_at(
-			user_id, new_expiry, plan_months=plan_months, now=now)
+			user_id, new_expiry, plan_months=plan_months, now=now,
+			action=ACTION_REDUCE, operator=str(by), months=plan)
 		logger.info(
-			"手动减会员 user=%s months=%s days=%s expires=%s active=%s",
-			user_id, plan, days, new_expiry.isoformat(), active)
+			"手动减会员 user=%s months=%s days=%s expires=%s active=%s by=%s",
+			user_id, plan, days, new_expiry.isoformat(), active, by)
 		return GrantResult(
 			GRANT_OK,
 			expires_at=new_expiry,
