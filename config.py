@@ -71,11 +71,15 @@ FURRY_REQUEST_TTL_DAYS = 90
 # 拉黑记录本身就是「作者本人申请下架」的凭据，比被拒的兽人作者申请留得更久
 BLACK_REQUEST_TTL_DAYS = 365
 # ⑧ 下载作者配额：每个 TG 用户每天可下载作者的基础次数；
-#    每次成功公开分享 +AUTHOR_DOWNLOAD_SHARE_BONUS 次（当日有效），
-#    当天总上限不得超过 AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT（按 UTC+8 自然日重置）
+#    每次成功公开分享 +AUTHOR_DOWNLOAD_SHARE_BONUS 次（当日有效），封顶规则：
+#    非会员 = min(基础 + 分享奖励, AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT)；
+#    会员   = min(基础 + AUTHOR_DOWNLOAD_MEMBER_BONUS + 分享奖励,
+#                 AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT)（按 UTC+8 自然日重置）
 AUTHOR_DOWNLOAD_DAILY_LIMIT = 1
 AUTHOR_DOWNLOAD_SHARE_BONUS = 1
 AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT = 5
+AUTHOR_DOWNLOAD_MEMBER_BONUS = 5
+AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT = 10
 # ⑨ 会员激活码：按时长分池生成，一码只能用一次（使用时绑定 TG 用户）
 #    码字符集去掉了易混字符（0O1I），剩 32 个；默认 5 组 × 4 = 20 字符 ≈ 100 bit 熵
 #    定时档位按固定天数折算（1/3/6/12 个月 → 30/91/182/365 天）
