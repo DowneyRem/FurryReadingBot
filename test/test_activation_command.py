@@ -174,17 +174,22 @@ def test_redeem_without_args_reports_active_membership(monkeypatch) -> None:
 
 
 def test_sponsor_command_lists_membership_purchase() -> None:
-	"""`/sponsor` 是会员购买入口：爱发电链接、档位、权益与 `/redeem` 激活指引。"""
+	"""`/sponsor` 是会员购买入口：爱发电链接、权益说明与 `/redeem` 激活指引。
+
+	只钉外部契约（链接、命令、配额数字、开源支持），不钉档位清单或整句文案：
+	改文案（如去掉档位列表、换措辞）不应该连带改测试。
+	"""
 	update = FakeUpdate()
 
 	run(start_module.sponsor(update, FakeContext()))
 
 	text = update.effective_message.replies[0]
 	assert "https://afdian.com/a/DowneyRem" in text
-	assert "月卡" in text and "年卡" in text
-	assert "私聊 Bot 发送：/redeem <激活码>" in text
-	assert "作者整包下载" in text
-	assert "10 次" in text
+	# 激活指引：私聊 + /redeem 用法（措辞可改，这两点不能丢）
+	assert "私聊" in text and "/redeem <激活码>" in text
+	# 权益说明：下载作者配额（文案里「整包 / 打包」措辞会换，这里只钉「下载 + 数字」）
+	assert "下载" in text
+	assert "10 次" in text and "5 次" in text
 	assert "https://github.com/DowneyRem/FurryReadingBot" in text
 
 
