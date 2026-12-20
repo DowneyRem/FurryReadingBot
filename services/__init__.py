@@ -45,6 +45,23 @@ from services.download_service import (
 	DownloadUnsupportedLinkError,
 )
 from services.import_author_service import ImportAuthorResult, import_authors
+from services.membership_service import (
+	ACTIVATION_INVALID,
+	ACTIVATION_OK,
+	ACTIVATION_RATE_LIMITED,
+	ACTIVATION_REVOKED,
+	ACTIVATION_USED,
+	ActivationRateLimiter,
+	ActivationResult,
+	MembershipService,
+	REVOKE_ALREADY,
+	REVOKE_DONE,
+	REVOKE_NOT_FOUND,
+	RevokeResult,
+	clear_activation_limiter,
+	get_activation_limiter,
+	next_expires_at,
+)
 from services.pack_service import (
 	PackBusyError,
 	PackConfigError,
@@ -146,6 +163,22 @@ __all__ = [
 
 	"ImportAuthorResult",
 	"import_authors",
+
+	"ACTIVATION_INVALID",
+	"ACTIVATION_OK",
+	"ACTIVATION_RATE_LIMITED",
+	"ACTIVATION_REVOKED",
+	"ACTIVATION_USED",
+	"ActivationRateLimiter",
+	"ActivationResult",
+	"MembershipService",
+	"REVOKE_ALREADY",
+	"REVOKE_DONE",
+	"REVOKE_NOT_FOUND",
+	"RevokeResult",
+	"clear_activation_limiter",
+	"get_activation_limiter",
+	"next_expires_at",
 
 	"PackBusyError",
 	"PackConfigError",
