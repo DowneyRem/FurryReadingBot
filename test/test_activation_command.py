@@ -84,6 +84,7 @@ class FakeService:
 		self.revoke_calls: list[str] = []
 		self.revoke_result = RevokeResult(REVOKE_NOT_FOUND)
 		self.grant_calls: list[tuple[str, int]] = []
+		self.grant_by: list[str] = []
 		self.grant_result = GrantResult(
 			GRANT_OK,
 			expires_at=datetime(2027, 1, 20, tzinfo=timezone.utc),
@@ -110,8 +111,9 @@ class FakeService:
 		self.revoke_calls.append(raw_code)
 		return self.revoke_result
 
-	def grant(self, user_id, months):
+	def grant(self, user_id, months, *, by=""):
 		self.grant_calls.append((str(user_id), months))
+		self.grant_by.append(str(by))
 		return self.grant_result
 
 
@@ -373,6 +375,7 @@ def test_grant_adds_membership(monkeypatch) -> None:
 	run(activation_module.grant_cmd(update, FakeContext("123456", "3")))
 
 	assert service.grant_calls == [("123456", 3)]
+	assert service.grant_by == ["42"]  # 管理员 TG ID 记进 grant(by=...)
 	text = update.effective_message.replies[0]
 	assert "已给用户 123456 增加 3 个月（91 天）" in text
 	assert "2027-01-20 08:00" in text

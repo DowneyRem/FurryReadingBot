@@ -33,11 +33,17 @@ from storage.activation_codes import (
 	STATUS_USED,
 	ActivationCodeStore,
 )
-from storage.members import MemberStore
+from storage.members import HISTORY_LIMIT, MemberStore
 from utils.time import add_months, plan_days
 
 NOW = datetime(2026, 12, 20, 0, 0, 0, tzinfo=timezone.utc)
 DAY = timedelta(days=1)
+
+
+def _record(members: MemberStore, user_id: str = "42") -> dict:
+	"""读取落盘的会员记录（验证字段与历史）。"""
+	raw = json.loads(members.path.read_text(encoding="utf-8"))
+	return raw["members"][user_id]
 
 
 def _unlimited_limiter() -> ActivationRateLimiter:
@@ -370,7 +376,102 @@ def test_grant_negative_without_membership(tmp_path) -> None:
 	assert expired.status == GRANT_NO_MEMBERSHIP
 
 
+# ----- 会员记录：来源 / 操作人 / 变更历史 -----
+
+def test_member_record_tracks_source_code_and_history(tmp_path) -> None:
+	service, codes, members = _service(tmp_path)
+	code = codes.generate(3, 1)[0]
+
+	assert service.activate(42, code).ok
+	record = _record(members)
+	assert record["plan_months"] == 3
+	assert record["source"] == "code"
+	assert record["last_code"] == code
+	assert record["operator"] == ""
+	assert record["created_at"] == record["updated_at"]
+	assert len(record["history"]) == 1
+	first = record["history"][0]
+	assert first["action"] == "activate"
+	assert first["months"] == 3
+	assert first["days"] == 91
+	assert first["code"] == code
+	assert first["expires_at"] == record["expires_at"]
+	assert "by" not in first
+
+	assert service.grant(42, 1, by="999").ok
+	record = _record(members)
+	assert record["source"] == "grant"
+	assert record["operator"] == "999"
+	# 人工加减不覆盖最近一次激活码
+	assert record["last_code"] == code
+	assert len(record["history"]) == 2
+	second = record["history"][-1]
+	assert second["action"] == "grant"
+	assert second["months"] == 1
+	assert second["days"] == 30
+	assert second["by"] == "999"
+	assert record["created_at"] == first["at"]
+
+	assert service.grant(42, -1, by="999").ok
+	record = _record(members)
+	assert len(record["history"]) == 3
+	third = record["history"][-1]
+	assert third["action"] == "reduce"
+	assert third["months"] == -1
+	assert third["days"] == -30
+	assert third["by"] == "999"
+	assert record["source"] == "grant"
+	assert record["operator"] == "999"
+
+	# 再激活一张码：来源切回 code、操作人清空、最近码更新，历史继续累加
+	other = codes.generate(1, 1)[0]
+	assert service.activate(42, other).ok
+	record = _record(members)
+	assert record["source"] == "code"
+	assert record["last_code"] == other
+	assert record["operator"] == ""
+	assert [item["action"] for item in record["history"]] == [
+		"activate", "grant", "reduce", "activate"]
+
+
+def test_member_history_is_capped(tmp_path) -> None:
+	service, _, members = _service(tmp_path)
+	for _ in range(HISTORY_LIMIT + 5):
+		assert service.grant(42, 1, by="999").ok
+
+	record = _record(members)
+	assert len(record["history"]) == HISTORY_LIMIT
+	assert all(item["action"] == "grant" for item in record["history"])
+
+
 # ----- 会员表 -----
+
+def test_old_member_record_is_migrated_on_load(tmp_path) -> None:
+	"""旧格式记录（只有 expires_at / updated_at）加载时补齐字段并回写一次。"""
+	path = tmp_path / "members.json"
+	path.write_text(json.dumps({
+		"updated_at": "2026-12-20T00:00:00+0000",
+		"members": {
+			"42": {
+				"expires_at": "2027-01-20T00:00:00+0000",
+				"updated_at": "2026-12-20T00:00:00+0000",
+			},
+		},
+	}), encoding="utf-8")
+
+	store = MemberStore(path=path)
+
+	record = _record(store)
+	assert record["plan_months"] == 0
+	assert record["created_at"] == "2026-12-20T00:00:00+0000"
+	assert record["expires_at"] == "2027-01-20T00:00:00+0000"
+	assert record["source"] == ""
+	assert record["last_code"] == ""
+	assert record["operator"] == ""
+	assert record["history"] == []
+	# 过期时间与鉴权不受迁移影响
+	assert store.is_active(42, now=NOW) is True
+
 
 def test_member_store_status_and_persistence(tmp_path) -> None:
 	path = tmp_path / "members.json"
@@ -402,6 +503,8 @@ def test_member_store_rejects_negative_plan(tmp_path) -> None:
 
 	with pytest.raises(ValueError):
 		store.set_expires_at(42, NOW + DAY, plan_months=-1, now=NOW)
+	with pytest.raises(ValueError):
+		store.set_expires_at(42, NOW + DAY, action="bogus", now=NOW)
 
 
 def test_member_store_drops_invalid_records(tmp_path) -> None:
