@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from storage.activation_codes import ActivationCodeStore, get_activation_codes
 from storage.author_list import ListManager, get_lists
 from storage.bot_users import BotUserStore, get_bot_users
 from storage.black_request import (
@@ -21,22 +22,27 @@ from storage.furry_request import (
 	FurryRequestStore,
 	get_furry_requests,
 )
+from storage.members import MemberStore, get_members
 from storage.unknown_tags import UnknownTagStore, get_unknown_tags
 from storage.transit_members import TransitMemberStore, get_transit_members
 
 __all__ = [
+	"ActivationCodeStore",
 	"BotUserStore",
 	"BlackRequestStore",
 	"FetchCacheStore",
 	"FurryRequestStore",
 	"ListManager",
+	"MemberStore",
 	"TransitMemberStore",
 	"UnknownTagStore",
+	"get_activation_codes",
 	"get_black_requests",
 	"get_bot_users",
 	"get_fetch_cache",
 	"get_furry_requests",
 	"get_lists",
+	"get_members",
 	"get_transit_members",
 	"get_unknown_tags",
 ]
