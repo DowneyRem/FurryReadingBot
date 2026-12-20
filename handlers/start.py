@@ -20,6 +20,7 @@ USER_COMMANDS = (
 	# "/ping 查看 uid 和语言",
 	"/sponsor - 众筹 & 代码开源",
 	"/down <链接> - 下载并分享",
+	"/redeem <激活码> - 激活会员（私聊）",
 	"/furry <主页链接/ID> - 申请收录兽人作者",
 	"/black <主页链接/ID> - 申请下架作者作品",
 	"/promote [用户名/UID] - 申请 Bot 管理权限",
@@ -35,6 +36,9 @@ ADMIN_COMMANDS = (
 	"/blackadd <主页链接/ID> - 下架指定作者",
 	"/furryremove <主页链接/ID> - 删除兽人作者",
 	"/blackremove <主页链接/ID> - 取消下架作者",
+	"/gencode [月数] [数量] - 生成激活码 / 查看码池",
+	"/revokecode <激活码> - 作废激活码",
+	"/grant <用户ID> <月数> - 手动增加会员",
 )
 
 

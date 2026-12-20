@@ -38,6 +38,7 @@ PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
 	BotCommand("help", "查看命令"),
 	BotCommand("sponsor", "众筹以及开源地址"),
 	BotCommand("down", "下载分享指定小说"),
+	BotCommand("redeem", "激活会员"),
 	BotCommand("furry", "申请收录兽人作者"),
 	BotCommand("black", "作者本人申请下架"),
 )
@@ -53,6 +54,7 @@ ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
 	BotCommand("start", "开始使用"),
 	BotCommand("help", "查看命令"),
 	BotCommand("down", "下载分享指定小说"),
+	BotCommand("redeem", "激活会员"),
 
 	BotCommand("check", "检测 Bot 权限"),
 	BotCommand("promote", "获取管理权限"),
@@ -66,6 +68,10 @@ ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
 	BotCommand("furryremove", "删除兽人作者"),
 	BotCommand("blackadd", "下架指定作者"),
 	BotCommand("blackremove", "取消下架作者"),
+
+	BotCommand("gencode", "生成激活码"),
+	BotCommand("revokecode", "作废激活码"),
+	BotCommand("grant", "手动增加会员"),
 )
 
 # 进程内记录每个用户上次写入的菜单状态（True = 管理员菜单），
