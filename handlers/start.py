@@ -128,9 +128,24 @@ async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	await update.message.reply_text(text="\n".join(text), parse_mode="HTML")
 
 
+SPONSOR_TEXT = "\n".join([
+	"🎁 当前会员权益：",
+	"作者打包下载：每天基础 6 次，公开分享最多再 +4 次，封顶 10 次",
+	"（非会员：每天基础 1 次，公开分享最多 +4 次，封顶 5 次）",
+	"",
+	"💜 购买会员激活码（爱发电）：",
+	"https://afdian.com/a/DowneyRem",
+	"付款后在爱发电收到激活码 → 私聊 Bot 发送：/redeem <激活码>",
+	"会员费用将优先用于续费下一年度的服务器",
+	"",
+	"💖 Github Sponsor：",
+	"https://github.com/DowneyRem/FurryReadingBot",
+])
+
+
 async def sponsor(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	text = [
-		"💖 Github Sponsor：", "https://github.com/DowneyRem/FurryReadingBot",
-		"💜 爱发电众筹：", "https://afdian.com/a/DowneyRem",
-	]
-	await update.message.reply_text("\n".join(text))
+	"""/sponsor：会员购买入口（爱发电链接 / 权益 / 激活指引）与开源支持链接。"""
+	message = update.effective_message
+	if message is None:
+		return
+	await message.reply_text(SPONSOR_TEXT)
