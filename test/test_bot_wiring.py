@@ -136,3 +136,33 @@ def test_private_user_tracking_handler_is_registered(monkeypatch) -> None:
 		isinstance(handler, TypeHandler) and handler.callback is bot.track_user
 		for handler in handlers
 	)
+
+
+def test_redeem_command_is_registered(monkeypatch) -> None:
+	"""/redeem 必须有 handler：用户激活会员只能靠它。"""
+	app = build_test_app(monkeypatch)
+	callbacks = [
+		handler.callback
+		for group in app.handlers.values()
+		for handler in group
+		if isinstance(handler, CommandHandler) and "redeem" in handler.commands
+	]
+
+	assert callbacks == [bot.redeem]
+
+
+def test_activation_admin_commands_are_registered(monkeypatch) -> None:
+	"""/gencode、/revokecode、/grant 必须挂上 handler：管理员运维激活码只能靠它们。"""
+	app = build_test_app(monkeypatch)
+	for name, callback in (
+		("gencode", bot.gencode),
+		("revokecode", bot.revokecode),
+		("grant", bot.grant_cmd),
+	):
+		callbacks = [
+			handler.callback
+			for group in app.handlers.values()
+			for handler in group
+			if isinstance(handler, CommandHandler) and name in handler.commands
+		]
+		assert callbacks == [callback]
