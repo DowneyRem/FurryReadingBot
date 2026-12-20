@@ -3,17 +3,15 @@
 核心规则：
 
   - **时长只信元数据**：激活时读库里的 ``plan_months``，不信用户说「这是年卡」；
-    ``plan_months == PLAN_LIFETIME``（``-1``）是永久会员，定时档位按固定天数折算
-    （1/3/6/12 个月 → 30/91/182/365 天，见 ``utils.time.plan_days``）；
+    定时档位按固定天数折算（1/3/6/12 个月 → 30/91/182/365 天，见 ``utils.time.plan_days``）；
   - **一码一用**：`mark_used` 原子占用并绑定第一个激活的 TG 用户；
   - **到期时间叠加**：``max(现在, 当前到期) + 档位天数``——有效期内续费从原到期日往后加，
-    已过期则从现在重新起算；永久会员不再消耗其他激活码；
+    已过期则从现在重新起算；
   - **防撞库**：同一用户滑动窗口内最多 ``ACTIVATION_MAX_ATTEMPTS`` 次尝试，
     超限进入冷却；成功激活会清零计数；
   - **事务顺序**：先占用码，再写会员到期时间；会员写入失败时回滚码状态，
     不会让用户白丢一张码；
-  - **手动赠送 / 扣减**：`/grant` 正数加、负数扣（扣到 <= 现在即视为到期，档位归 0）；
-    永久会员不参与加减。
+  - **手动赠送 / 扣减**：`/grant` 正数加、负数扣（扣到 <= 现在即视为到期，档位归 0）。
 
 本模块不 import telegram，便于单测（依赖红线见 docs/04）。
 """
@@ -27,7 +25,6 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from storage.activation_codes import (
-	PLAN_LIFETIME,
 	PLAN_NONE,
 	STATUS_REVOKED,
 	STATUS_UNUSED,
@@ -50,8 +47,6 @@ ACTIVATION_INVALID = "invalid"
 ACTIVATION_USED = "used"
 ACTIVATION_REVOKED = "revoked"
 ACTIVATION_RATE_LIMITED = "rate_limited"
-# 已经是永久会员：不再消耗新的激活码（定时码 / 永久码都一样）
-ACTIVATION_LIFETIME = "already_lifetime"
 
 # 作废结果状态
 REVOKE_NOT_FOUND = "not_found"
@@ -60,7 +55,6 @@ REVOKE_DONE = "revoked"
 
 # 手动赠送 / 扣减结果状态
 GRANT_OK = "ok"
-GRANT_LIFETIME = "lifetime"
 GRANT_NO_MEMBERSHIP = "no_membership"
 
 # 内存里最多跟踪多少个用户的尝试记录，超过时顺手清掉过期的
@@ -127,12 +121,11 @@ def next_expires_at(
 		current: datetime | None, months: int, now: datetime) -> datetime:
 	"""叠加规则：有效期内从当前到期日往后加，已过期 / 没有会员从现在起算。
 
-	只接受正的定时月数（固定天数算，见 ``utils.time.plan_days``）；
-	永久会员（``PLAN_LIFETIME``）不走这里。
+	只接受正整数月数（固定天数算，见 ``utils.time.plan_days``）。
 	"""
 	plan = int(months)
 	if plan <= 0:
-		raise ValueError(f"定时档位必须是正整数：{months!r}")
+		raise ValueError(f"档位必须是正整数：{months!r}")
 	start = current if current is not None and current > now else now
 	return add_months(start, plan)
 
@@ -279,29 +272,10 @@ class MembershipService:
 			return ActivationResult(ACTIVATION_REVOKED, code)
 
 		plan = int(record.get("plan_months") or 0)
-		if not (plan == PLAN_LIFETIME or plan > 0):
+		if plan <= 0:
 			return ActivationResult(ACTIVATION_INVALID, code)
 
 		now = self._now()
-		status = self.members.status(user_id, now=now)
-		if status.lifetime:
-			# 已是永久会员：不再消耗任何码（定时码 / 永久码都一样）
-			return ActivationResult(ACTIVATION_LIFETIME, code)
-
-		if plan == PLAN_LIFETIME:
-			if not self.codes.mark_used(
-					code, user_id, now=now, expires_at=None):
-				return ActivationResult(ACTIVATION_USED, code)
-			try:
-				self.members.set_lifetime(user_id, now=now)
-			except Exception:
-				self.codes.release(code)
-				raise
-			self.limiter.reset(user_id)
-			logger.info("激活成功（永久） user=%s", user_id)
-			return ActivationResult(
-				ACTIVATION_OK, code=code, plan_months=PLAN_LIFETIME)
-
 		previous = self.members.expires_at(user_id)
 		expires = next_expires_at(previous, plan, now)
 		if not self.codes.mark_used(
@@ -329,7 +303,7 @@ class MembershipService:
 	# ----- 人工赠送 / 查询 -----
 
 	def grant(self, user_id: str | int, months: int) -> GrantResult:
-		"""管理员手动加减会员：正数加、负数扣（按固定天数），永久会员不参与。
+		"""管理员手动加减会员：正数加、负数扣（按固定天数）。
 
 		扣减后到期时间 <= 现在即视为到期：``expires_at`` 记成当前时间、档位归 0。
 		"""
@@ -338,9 +312,6 @@ class MembershipService:
 			raise ValueError(f"months 不能为 0：{months!r}")
 		now = self._now()
 		status = self.members.status(user_id, now=now)
-		if status.lifetime:
-			return GrantResult(
-				GRANT_LIFETIME, plan_months=PLAN_LIFETIME, active=True)
 		previous = self.members.expires_at(user_id)
 
 		if plan > 0:
