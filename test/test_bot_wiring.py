@@ -152,11 +152,11 @@ def test_redeem_command_is_registered(monkeypatch) -> None:
 
 
 def test_activation_admin_commands_are_registered(monkeypatch) -> None:
-	"""/gencode、/revokecode、/grant 必须挂上 handler：管理员运维激活码只能靠它们。"""
+	"""/codeadd、/coderemove、/grant 必须挂上 handler：管理员运维激活码只能靠它们。"""
 	app = build_test_app(monkeypatch)
 	for name, callback in (
-		("gencode", bot.gencode),
-		("revokecode", bot.revokecode),
+		("codeadd", bot.gencode),
+		("coderemove", bot.revokecode),
 		("grant", bot.grant_cmd),
 	):
 		callbacks = [

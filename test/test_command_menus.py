@@ -91,7 +91,7 @@ EXPECTED_ADMIN_COMMANDS = (
 	"start", "help", "down", "redeem", "check", "promote",
 	"review", "sync", "notice", "pack",
 	"furryadd", "furryremove", "blackadd", "blackremove",
-	"gencode", "revokecode", "grant",
+	"codeadd", "coderemove", "grant",
 )
 
 

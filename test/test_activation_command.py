@@ -1,4 +1,4 @@
-"""handlers.activation：/redeem 与管理员 /gencode、/revokecode、/grant。
+"""handlers.activation：/redeem 与管理员 /codeadd、/coderemove、/grant。
 
 运行（在项目根目录）:
 	.venv\\Scripts\\python.exe -m pytest test/test_activation_command.py -q
@@ -229,9 +229,9 @@ def test_admin_commands_require_admin(monkeypatch) -> None:
 	assert service.grant_calls == []
 
 
-# ----- /gencode -----
+# ----- /codeadd -----
 
-def test_gencode_without_args_shows_pool_stats(monkeypatch) -> None:
+def test_codeadd_without_args_shows_pool_stats(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 	service.pool_stats = {
@@ -248,7 +248,7 @@ def test_gencode_without_args_shows_pool_stats(monkeypatch) -> None:
 	assert service.generate_calls == []
 
 
-def test_gencode_generates_codes_one_per_line(monkeypatch) -> None:
+def test_codeadd_generates_codes_one_per_line(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 	service.generated = [
@@ -266,7 +266,7 @@ def test_gencode_generates_codes_one_per_line(monkeypatch) -> None:
 	assert "AAAA-BBBB-CCCC-DDDD-EEEE\nFFFF-GGGG-HHHH-JJJJ-KKKK" in text
 
 
-def test_gencode_rejects_bad_plan_and_too_many(monkeypatch) -> None:
+def test_codeadd_rejects_bad_plan_and_too_many(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 
@@ -286,9 +286,9 @@ def test_gencode_rejects_bad_plan_and_too_many(monkeypatch) -> None:
 	assert service.generate_calls == []
 
 
-# ----- /revokecode -----
+# ----- /coderemove -----
 
-def test_revokecode_reports_not_found(monkeypatch) -> None:
+def test_coderemove_reports_not_found(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 	update = FakeUpdate()
@@ -299,7 +299,7 @@ def test_revokecode_reports_not_found(monkeypatch) -> None:
 	assert "没有这个激活码" in update.effective_message.replies[0]
 
 
-def test_revokecode_reports_already_revoked(monkeypatch) -> None:
+def test_coderemove_reports_already_revoked(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 	service.revoke_result = RevokeResult(
@@ -312,7 +312,7 @@ def test_revokecode_reports_already_revoked(monkeypatch) -> None:
 	assert "已经是作废状态" in update.effective_message.replies[0]
 
 
-def test_revokecode_reports_unused_code_done(monkeypatch) -> None:
+def test_coderemove_reports_unused_code_done(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 	service.revoke_result = RevokeResult(
@@ -325,7 +325,7 @@ def test_revokecode_reports_unused_code_done(monkeypatch) -> None:
 	assert "已作废激活码" in update.effective_message.replies[0]
 
 
-def test_revokecode_warns_when_code_was_used(monkeypatch) -> None:
+def test_coderemove_warns_when_code_was_used(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 	service.revoke_result = RevokeResult(
@@ -437,6 +437,6 @@ def test_help_lists_activation_commands() -> None:
 	assert any(line.startswith("/redeem") for line in USER_COMMANDS)
 	assert "/redeem" in help_text(is_admin=False)
 	admin = help_text(is_admin=True)
-	for command in ("/gencode", "/revokecode", "/grant"):
+	for command in ("/codeadd", "/coderemove", "/grant"):
 		assert any(line.startswith(command) for line in ADMIN_COMMANDS)
 		assert command in admin

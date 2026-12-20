@@ -58,6 +58,13 @@ class FakeAdminPolicy:
 		return AdminDecision(str(user_id), self.allowed, self.status)
 
 
+def admin_command_lines() -> tuple[str, ...]:
+	"""管理段里真正的命令行：跳过空行与分组标题（「⚠️ 仅限管理可用：」）。"""
+	return tuple(
+		line for line in ADMIN_COMMANDS
+		if line and not line.startswith("⚠️"))
+
+
 def patch(
 		monkeypatch,
 		*,
@@ -73,7 +80,7 @@ def test_public_help_hides_admin_commands() -> None:
 
 	for line in USER_COMMANDS:
 		assert line in text
-	for line in ADMIN_COMMANDS:
+	for line in admin_command_lines():
 		assert line not in text
 
 
@@ -117,7 +124,7 @@ def test_help_command_hides_admin_commands_for_member(monkeypatch) -> None:
 	run(help_cmd(update, FakeContext()))
 
 	text = update.effective_message.replies[0]
-	for line in ADMIN_COMMANDS:
+	for line in admin_command_lines():
 		assert line not in text
 
 
@@ -144,5 +151,5 @@ def test_help_command_without_user_skips_admin_check(monkeypatch) -> None:
 	run(help_cmd(update, FakeContext()))
 
 	text = update.effective_message.replies[0]
-	for line in ADMIN_COMMANDS:
+	for line in admin_command_lines():
 		assert line not in text
