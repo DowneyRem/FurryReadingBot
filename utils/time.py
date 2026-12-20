@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 from datetime import date, datetime, timedelta, timezone
 
 
@@ -20,7 +21,21 @@ def utc8_today() -> date:
 
 
 def utc_now_iso() -> str:
-	return utc_now().strftime("%Y-%m-%dT%H:%M:%S%z")
+	return to_iso(utc_now())
+
+
+def to_iso(moment: datetime) -> str:
+	"""把 datetime 序列化成存储格式（``2026-12-20T08:00:00+0000``，与 ``utc_now_iso`` 一致）。"""
+	return moment.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def add_months(moment: datetime, months: int) -> datetime:
+	"""按自然月加：1 月 31 日 + 1 个月 → 2 月末（日期按目标月天数截断，不溢出到下个月）。"""
+	total = moment.month - 1 + int(months)
+	year = moment.year + total // 12
+	month = total % 12 + 1
+	day = min(moment.day, calendar.monthrange(year, month)[1])
+	return moment.replace(year=year, month=month, day=day)
 
 
 def parse_iso(s: str) -> datetime | None:

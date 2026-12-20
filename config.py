@@ -76,6 +76,17 @@ BLACK_REQUEST_TTL_DAYS = 365
 AUTHOR_DOWNLOAD_DAILY_LIMIT = 1
 AUTHOR_DOWNLOAD_SHARE_BONUS = 1
 AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT = 5
+# ⑨ 会员激活码：按时长分池生成，一码只能用一次（使用时绑定 TG 用户）
+#    码字符集去掉了易混字符（0O1I），剩 32 个；默认 5 组 × 4 = 20 字符 ≈ 100 bit 熵
+ACTIVATION_CODE_PLANS = (1, 3, 6, 12)
+ACTIVATION_CODE_GROUPS = 5
+ACTIVATION_CODE_GROUP_LEN = 4
+#    Bot 侧防撞库：同一用户窗口内最多尝试次数，超限后冷却一段时间
+ACTIVATION_MAX_ATTEMPTS = 5
+ACTIVATION_ATTEMPT_WINDOW_SECONDS = 60
+ACTIVATION_COOLDOWN_SECONDS = 300
+#    单次 /gencode 最多生成数量（一条消息装得下，也避免脚本一次拉太多）
+ACTIVATION_MAX_BATCH = 100
 
 
 def config_errors() -> list[str]:
