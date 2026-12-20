@@ -8,7 +8,7 @@
     爱发电「自动随机回复」码池；不带参数查看各档位余量；
   - `/revokecode <激活码>`：管理员作废（泄露 / 退款）；已使用码只标记作废，
     不自动扣会员，回复里会带上绑定用户与到期时间提醒人工处理；
-  - `/grant <用户ID> <月数>`：管理员手动加会员（与激活共用叠加规则）。
+  - `/grant <用户ID> <月数>`：管理员手动加减会员（正数加、负数扣，与激活共用固定天数规则）。
 
 限流与一码一用都在 `services/membership_service.py`；这里只做参数解析、权限校验与文案。
 """
@@ -26,16 +26,13 @@ from config import ACTIVATION_CODE_PLANS, ACTIVATION_MAX_BATCH
 from handlers.telegram import transit_admin_policy
 from handlers.telegram.admin import chat_type_name
 from services.membership_service import (
-	ACTIVATION_LIFETIME,
 	ACTIVATION_RATE_LIMITED,
-	GRANT_LIFETIME,
 	GRANT_NO_MEMBERSHIP,
 	REVOKE_ALREADY,
 	REVOKE_NOT_FOUND,
 	MembershipService,
 )
 from storage.activation_codes import (
-	PLAN_LIFETIME,
 	STATUS_USED,
 	mask_code,
 	normalize_code,
@@ -50,7 +47,6 @@ logger = logging.getLogger(__name__)
 MAX_GRANT_MONTHS = 600
 
 PLAN_LABELS = {
-	PLAN_LIFETIME: "永久卡",
 	1: "月卡（1 个月）",
 	3: "季卡（3 个月）",
 	6: "半年卡（6 个月）",
@@ -63,16 +59,12 @@ REDEEM_USAGE = "用法：/redeem <激活码>"
 REDEEM_INVALID = "❌ 激活码无效或已被使用"
 REDEEM_RATE_LIMITED = "⏳ 尝试过于频繁，请 {wait} 后再试"
 REDEEM_SUCCESS = "✅ 激活成功：{plan}\n会员到期时间：{expires}（UTC+8）"
-REDEEM_SUCCESS_LIFETIME = "✅ 激活成功：永久卡\n会员有效期：永久（不过期）"
-REDEEM_ALREADY_LIFETIME = "ℹ️ 你已经是永久会员，无需激活（该码未被消耗）"
 NO_MEMBER = "ℹ️ 你当前没有有效会员"
 MEMBER_ACTIVE = "✅ 会员有效期至：{expires}（UTC+8）"
-LIFETIME_ACTIVE = "✅ 永久会员（永不过期）"
 
 GENCODE_USAGE = "\n".join([
 	"用法：/gencode <月数> [数量]",
-	f"可用月数：{' / '.join(str(m) for m in ACTIVATION_CODE_PLANS)}"
-	f"（{PLAN_LIFETIME} = 永久会员）",
+	f"可用月数：{' / '.join(str(m) for m in ACTIVATION_CODE_PLANS)}",
 	f"数量默认 1，单次最多 {ACTIVATION_MAX_BATCH}；不带参数查看码池余量",
 ])
 GENCODE_TOO_MANY = f"⚠️ 单次最多生成 {ACTIVATION_MAX_BATCH} 个"
@@ -89,17 +81,16 @@ REVOKE_USED_WARNING = (
 GRANT_USAGE = "\n".join([
 	"用法：/grant <用户ID> <月数>",
 	"月数可为负（扣除时长），例：/grant 123456789 -1 扣除 1 个月（30 天）",
-	f"正数上限 {MAX_GRANT_MONTHS} 个月；永久会员不参与加减",
+	f"正数上限 {MAX_GRANT_MONTHS} 个月",
 ])
 GRANT_DONE = "✅ 已给用户 {user_id} 增加 {duration}\n会员到期时间：{expires}（UTC+8）"
 GRANT_REDUCED = "✅ 已给用户 {user_id} 扣除 {duration}\n会员到期时间：{expires}（UTC+8）"
 GRANT_EXPIRED = "✅ 已给用户 {user_id} 扣除 {duration}\n该用户会员已到期"
-GRANT_LIFETIME_TEXT = "⚠️ 用户 {user_id} 是永久会员，无需调整时长"
 GRANT_NO_MEMBERSHIP_TEXT = "ℹ️ 用户 {user_id} 当前没有有效会员，无法减少时长"
 
 
 def plan_label(months: int) -> str:
-	"""档位文案：永久 / 已知档位带名称，其它按「N 个月」。"""
+	"""档位文案：已知档位带名称，其它按「N 个月」。"""
 	return PLAN_LABELS.get(int(months), f"{months} 个月")
 
 
@@ -123,20 +114,16 @@ def parse_int(value: Any) -> int | None:
 
 
 def expiry_detail(record: Any) -> str:
-	"""已使用码的到期描述：定时会员显示到期时间，永久码显示「永久会员」。"""
+	"""已使用码的到期描述：有到期时间就展示，缺字段时兜底。"""
 	expires = parse_iso(str(record.get("expires_at") or ""))
 	if expires:
 		return f"会员到期 {format_time(expires)}"
-	if parse_int(record.get("plan_months")) == PLAN_LIFETIME:
-		return "永久会员"
 	return "到期时间未知"
 
 
 def status_text(status: JsonDict, *, with_usage: bool = True) -> str:
 	"""`/redeem` 不带参数时的会员状态提示。"""
-	if status.lifetime:
-		text = LIFETIME_ACTIVE
-	elif not status.active:
+	if not status.active:
 		text = NO_MEMBER
 	else:
 		expires = parse_iso(str(status.expires_at or ""))
@@ -205,15 +192,9 @@ async def redeem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		logger.info(
 			"用户激活成功 user=%s plan=%s code=%s",
 			user.id, result.plan_months, mask_code(result.code))
-		if result.plan_months == PLAN_LIFETIME:
-			await message.reply_text(REDEEM_SUCCESS_LIFETIME)
-			return
 		await message.reply_text(REDEEM_SUCCESS.format(
 			plan=plan_label(result.plan_months),
 			expires=format_time(result.expires_at)))
-		return
-	if result.status == ACTIVATION_LIFETIME:
-		await message.reply_text(REDEEM_ALREADY_LIFETIME)
 		return
 	if result.status == ACTIVATION_RATE_LIMITED:
 		await message.reply_text(REDEEM_RATE_LIMITED.format(
@@ -236,8 +217,7 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		return
 
 	months = parse_int(args[0])
-	if months is None or not (
-			months == PLAN_LIFETIME or months in ACTIVATION_CODE_PLANS):
+	if months is None or months not in ACTIVATION_CODE_PLANS:
 		await message.reply_text(GENCODE_USAGE)
 		return
 	count = 1
@@ -291,7 +271,7 @@ async def revokecode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/grant <用户ID> <月数>：管理员手动加会员。"""
+	"""/grant <用户ID> <月数>：管理员手动加减会员。"""
 	if not await _require_admin(update, context):
 		return
 	message = update.effective_message
@@ -309,9 +289,6 @@ async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		return
 
 	result = MembershipService().grant(user_id, months)
-	if result.status == GRANT_LIFETIME:
-		await message.reply_text(GRANT_LIFETIME_TEXT.format(user_id=user_id))
-		return
 	if result.status == GRANT_NO_MEMBERSHIP:
 		await message.reply_text(
 			GRANT_NO_MEMBERSHIP_TEXT.format(user_id=user_id))
