@@ -31,6 +31,7 @@ from utils.json import JsonDict
 
 # handlers/__init__ 导出的 redeem 等是函数，会遮住同名子模块，这里显式取模块
 activation_module = importlib.import_module("handlers.activation")
+start_module = importlib.import_module("handlers.start")
 
 
 def run(coro):
@@ -149,7 +150,9 @@ def test_redeem_without_args_reports_missing_membership(monkeypatch) -> None:
 
 	text = update.effective_message.replies[0]
 	assert "没有有效会员" in text
-	assert "用法" in text
+	# 无会员：引导去 /sponsor 购买激活码
+	assert "购买会员激活码：/sponsor" in text
+	assert "用法：/redeem <激活码>" in text
 	assert service.activate_calls == []
 
 
@@ -165,6 +168,24 @@ def test_redeem_without_args_reports_active_membership(monkeypatch) -> None:
 	assert "会员有效期至" in text
 	# 存储是 UTC，展示成 UTC+8
 	assert "2027-01-20 08:00" in text
+	# 有效期内：提示续费入口与用法
+	assert "续费会员：/sponsor" in text
+	assert "用法：/redeem <激活码>" in text
+
+
+def test_sponsor_command_lists_membership_purchase() -> None:
+	"""`/sponsor` 是会员购买入口：爱发电链接、档位、权益与 `/redeem` 激活指引。"""
+	update = FakeUpdate()
+
+	run(start_module.sponsor(update, FakeContext()))
+
+	text = update.effective_message.replies[0]
+	assert "https://afdian.com/a/DowneyRem" in text
+	assert "月卡" in text and "年卡" in text
+	assert "私聊 Bot 发送：/redeem <激活码>" in text
+	assert "作者整包下载" in text
+	assert "10 次" in text
+	assert "https://github.com/DowneyRem/FurryReadingBot" in text
 
 
 def test_redeem_success_joins_split_args(monkeypatch) -> None:
