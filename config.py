@@ -78,6 +78,8 @@ AUTHOR_DOWNLOAD_SHARE_BONUS = 1
 AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT = 5
 # ⑨ 会员激活码：按时长分池生成，一码只能用一次（使用时绑定 TG 用户）
 #    码字符集去掉了易混字符（0O1I），剩 32 个；默认 5 组 × 4 = 20 字符 ≈ 100 bit 熵
+#    定时档位按固定天数折算（1/3/6/12 个月 → 30/91/182/365 天）；
+#    永久会员用 plan_months = -1（storage.activation_codes.PLAN_LIFETIME），不在本元组里
 ACTIVATION_CODE_PLANS = (1, 3, 6, 12)
 ACTIVATION_CODE_GROUPS = 5
 ACTIVATION_CODE_GROUP_LEN = 4

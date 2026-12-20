@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import calendar
 from datetime import date, datetime, timedelta, timezone
 
 
@@ -29,13 +28,26 @@ def to_iso(moment: datetime) -> str:
 	return moment.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+# 会员月数按固定天数折算：1/3/6/12 个月 → 30/91/182/365 天；
+# 其它月数按 30 天/月兜底。固定天数避免「1 月 31 日 +1 月 = 2 月 28 日」这类月末漂移。
+PLAN_MONTH_DAYS = {1: 30, 3: 91, 6: 182, 12: 365}
+DAYS_PER_MONTH = 30
+
+
+def plan_days(months: int) -> int:
+	"""会员月数折算成天数：已知档位按固定天数，其它按 30 天/月；负数表示扣除。
+
+	注意：``-1`` 在激活码里是「永久会员」哨兵，不是扣 1 个月；
+	调用方要先把永久会员分支掉，再对普通月数调用本函数。
+	"""
+	count = int(months)
+	days = PLAN_MONTH_DAYS.get(abs(count), abs(count) * DAYS_PER_MONTH)
+	return -days if count < 0 else days
+
+
 def add_months(moment: datetime, months: int) -> datetime:
-	"""按自然月加：1 月 31 日 + 1 个月 → 2 月末（日期按目标月天数截断，不溢出到下个月）。"""
-	total = moment.month - 1 + int(months)
-	year = moment.year + total // 12
-	month = total % 12 + 1
-	day = min(moment.day, calendar.monthrange(year, month)[1])
-	return moment.replace(year=year, month=month, day=day)
+	"""按固定天数加月数（不按自然月）：1/3/6/12 个月 → 30/91/182/365 天。"""
+	return moment + timedelta(days=plan_days(months))
 
 
 def parse_iso(s: str) -> datetime | None:
