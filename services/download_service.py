@@ -29,6 +29,7 @@ from policy.scoring import calculate_score
 from storage import ListManager, get_lists
 from storage.download_quotas import DownloadQuotaStore, get_download_quotas
 from storage.file_cache import FileCacheStore, get_file_cache
+from storage.members import MemberStore, get_members
 from utils.json import JsonDict
 from utils.links import get_id, get_url
 
@@ -64,7 +65,7 @@ class DownloadForbiddenError(DownloadError):
 
 
 class DownloadQuotaExceededError(DownloadError):
-	"""当日下载作者次数已用完；公开分享可增加次数。"""
+	"""当日下载作者次数已用完；公开分享可增加次数，会员基础上限更高。"""
 
 	def __init__(
 		self,
@@ -74,15 +75,34 @@ class DownloadQuotaExceededError(DownloadError):
 		base_limit: int,
 		share_bonus: int,
 		max_limit: int,
+		is_member: bool = False,
+		member_bonus: int = 0,
+		member_max_limit: int = 0,
 	) -> None:
 		self.used = used
 		self.limit = limit
 		self.base_limit = base_limit
 		self.share_bonus = share_bonus
 		self.max_limit = max_limit
+		self.is_member = is_member
+		self.member_bonus = member_bonus
+		self.member_max_limit = member_max_limit
+		if is_member:
+			base = base_limit + member_bonus
+			cap = member_max_limit
+			who = "会员每天"
+			upgrade = ""
+		else:
+			base = base_limit
+			cap = max_limit
+			who = "每天"
+			upgrade = (
+				f"，开通会员每天最多 {member_max_limit} 次"
+				if member_max_limit > max_limit else "")
 		super().__init__(
 			f"今日下载作者次数已用完（{used}/{limit}），"
-			f"每天 {base_limit} 次，公开分享每次 +{share_bonus} 次，最多 {max_limit} 次"
+			f"{who} {base} 次，公开分享每次 +{share_bonus} 次，"
+			f"最多 {cap} 次{upgrade}"
 		)
 
 
@@ -206,6 +226,7 @@ class DownloadService:
 		list_manager: ListManager | None = None,
 		policy: AuthorPolicy | None = None,
 		quotas: DownloadQuotaStore | None = None,
+		members: MemberStore | None = None,
 	) -> None:
 		self._cache = cache
 		self._fetch = fetch_fn or sources_fetch
@@ -216,6 +237,7 @@ class DownloadService:
 		self._list_manager = list_manager
 		self._policy = policy
 		self._quotas = quotas
+		self._members = members
 
 
 	@classmethod
@@ -261,6 +283,24 @@ class DownloadService:
 		if self._quotas is None:
 			self._quotas = get_download_quotas()
 		return self._quotas
+
+
+	@property
+	def members(self) -> MemberStore:
+		if self._members is None:
+			self._members = get_members()
+		return self._members
+
+
+	def _is_member(self, user_id: str | int) -> bool:
+		"""读当前会员状态；读失败按非会员算（低额度，不放宽）。"""
+		try:
+			return self.members.is_active(user_id)
+		except Exception:
+			logger.warning(
+				"读取会员状态失败，按非会员计算下载作者配额 user=%s",
+				user_id, exc_info=True)
+			return False
 
 
 	async def inspect_text(self, text: str) -> DownloadOffer:
@@ -462,14 +502,18 @@ class DownloadService:
 		kind = self._ACTIONS.get(action, (None, ""))[0]
 		quota_reserved = False
 		if kind == "author" and user_id is not None:
-			if not self.quotas.consume(user_id):
-				snapshot = self.quotas.status(user_id)
+			is_member = self._is_member(user_id)
+			if not self.quotas.consume(user_id, is_member=is_member):
+				snapshot = self.quotas.status(user_id, is_member=is_member)
 				raise DownloadQuotaExceededError(
 					used=int(snapshot.used or 0),
 					limit=int(snapshot.limit or 0),
 					base_limit=self.quotas.daily_limit,
 					share_bonus=self.quotas.share_bonus,
 					max_limit=self.quotas.max_limit,
+					is_member=is_member,
+					member_bonus=self.quotas.member_bonus,
+					member_max_limit=self.quotas.member_max_limit,
 				)
 			quota_reserved = True
 

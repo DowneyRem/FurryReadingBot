@@ -38,6 +38,7 @@ from sources import resolve_source
 from sources.tags import is_furry
 from storage.download_quotas import DownloadQuotaStore, get_download_quotas
 from storage.file_cache import FileCacheStore, get_file_cache
+from storage.members import MemberStore, get_members
 from storage.share_records import ShareRecordStore, get_share_records
 from utils.json import JsonDict
 from utils.links import get_id
@@ -189,6 +190,7 @@ class ShareService:
 		score_threshold: float | None = None,
 		policy: AuthorPolicy | None = None,
 		quotas: DownloadQuotaStore | None = None,
+		members: MemberStore | None = None,
 	) -> None:
 		self._cache = cache
 		self._policy = policy
@@ -199,6 +201,7 @@ class ShareService:
 		self._mode = mode
 		self._score_threshold = score_threshold
 		self._quotas = quotas
+		self._members = members
 
 
 	@property
@@ -227,6 +230,24 @@ class ShareService:
 		if self._quotas is None:
 			self._quotas = get_download_quotas()
 		return self._quotas
+
+
+	@property
+	def members(self) -> MemberStore:
+		if self._members is None:
+			self._members = get_members()
+		return self._members
+
+
+	def _is_member(self, user_id: str | int) -> bool:
+		"""读当前会员状态；读失败按非会员算（低额度，不放宽）。"""
+		try:
+			return self.members.is_active(user_id)
+		except Exception:
+			logger.warning(
+				"读取会员状态失败，按非会员计算分享奖励上限 user=%s",
+				user_id, exc_info=True)
+			return False
 
 
 	@property
@@ -416,10 +437,12 @@ class ShareService:
 		# 公开分享成功 → 当天「下载作者」额度按 AUTHOR_DOWNLOAD_SHARE_BONUS 增加（当日有效，封顶见配额存储）
 		if request.public and request.user_id is not None:
 			try:
-				limit = self.quotas.add_share_bonus(request.user_id)
+				is_member = self._is_member(request.user_id)
+				limit = self.quotas.add_share_bonus(
+					request.user_id, is_member=is_member)
 				logger.info(
-					"公开分享奖励 #u%s 今日下载作者上限 %s 次",
-					request.user_id, limit)
+					"公开分享奖励 #u%s 今日下载作者上限 %s 次（%s）",
+					request.user_id, limit, "会员" if is_member else "非会员")
 			except Exception:
 				# 奖励写入失败不影响已经完成的频道分享
 				logger.exception("公开分享奖励写入失败 #u%s", request.user_id)
