@@ -26,22 +26,31 @@ from config import ACTIVATION_CODE_PLANS, ACTIVATION_MAX_BATCH
 from handlers.telegram import transit_admin_policy
 from handlers.telegram.admin import chat_type_name
 from services.membership_service import (
+	ACTIVATION_LIFETIME,
 	ACTIVATION_RATE_LIMITED,
+	GRANT_LIFETIME,
+	GRANT_NO_MEMBERSHIP,
 	REVOKE_ALREADY,
 	REVOKE_NOT_FOUND,
 	MembershipService,
 )
-from storage.activation_codes import STATUS_USED, normalize_code
+from storage.activation_codes import (
+	PLAN_LIFETIME,
+	STATUS_USED,
+	mask_code,
+	normalize_code,
+)
 from utils.json import JsonDict
-from utils.time import UTC_PLUS_8, format_remaining, parse_iso
+from utils.time import UTC_PLUS_8, format_remaining, parse_iso, plan_days
 
 
 logger = logging.getLogger(__name__)
 
-# 管理员手动加会员的上限（防止手滑多打几个 0）
+# 管理员手动加 / 减会员的月数上限（防止手滑多打几个 0）
 MAX_GRANT_MONTHS = 600
 
 PLAN_LABELS = {
+	PLAN_LIFETIME: "永久卡",
 	1: "月卡（1 个月）",
 	3: "季卡（3 个月）",
 	6: "半年卡（6 个月）",
@@ -54,12 +63,16 @@ REDEEM_USAGE = "用法：/redeem <激活码>"
 REDEEM_INVALID = "❌ 激活码无效或已被使用"
 REDEEM_RATE_LIMITED = "⏳ 尝试过于频繁，请 {wait} 后再试"
 REDEEM_SUCCESS = "✅ 激活成功：{plan}\n会员到期时间：{expires}（UTC+8）"
+REDEEM_SUCCESS_LIFETIME = "✅ 激活成功：永久卡\n会员有效期：永久（不过期）"
+REDEEM_ALREADY_LIFETIME = "ℹ️ 你已经是永久会员，无需激活（该码未被消耗）"
 NO_MEMBER = "ℹ️ 你当前没有有效会员"
 MEMBER_ACTIVE = "✅ 会员有效期至：{expires}（UTC+8）"
+LIFETIME_ACTIVE = "✅ 永久会员（永不过期）"
 
 GENCODE_USAGE = "\n".join([
 	"用法：/gencode <月数> [数量]",
-	f"可用月数：{' / '.join(str(m) for m in ACTIVATION_CODE_PLANS)}",
+	f"可用月数：{' / '.join(str(m) for m in ACTIVATION_CODE_PLANS)}"
+	f"（{PLAN_LIFETIME} = 永久会员）",
 	f"数量默认 1，单次最多 {ACTIVATION_MAX_BATCH}；不带参数查看码池余量",
 ])
 GENCODE_TOO_MANY = f"⚠️ 单次最多生成 {ACTIVATION_MAX_BATCH} 个"
@@ -71,18 +84,29 @@ REVOKE_NOT_FOUND_TEXT = "❌ 没有这个激活码"
 REVOKE_ALREADY_TEXT = "ℹ️ 激活码 {code} 已经是作废状态"
 REVOKE_DONE_TEXT = "✅ 已作废激活码 {code}"
 REVOKE_USED_WARNING = (
-	"⚠️ 该码已被用户 {user_id} 使用（会员到期 {expires}），已标记作废；\n"
+	"⚠️ 该码已被用户 {user_id} 使用（{expires}），已标记作废；\n"
 	"会员时长不会自动撤销，如需退款扣减请人工处理")
 GRANT_USAGE = "\n".join([
 	"用法：/grant <用户ID> <月数>",
-	f"例：/grant 123456789 3（给该用户加 3 个月；上限 {MAX_GRANT_MONTHS} 个月）",
+	"月数可为负（扣除时长），例：/grant 123456789 -1 扣除 1 个月（30 天）",
+	f"正数上限 {MAX_GRANT_MONTHS} 个月；永久会员不参与加减",
 ])
-GRANT_DONE = "✅ 已给用户 {user_id} 增加 {plan}\n会员到期时间：{expires}（UTC+8）"
+GRANT_DONE = "✅ 已给用户 {user_id} 增加 {duration}\n会员到期时间：{expires}（UTC+8）"
+GRANT_REDUCED = "✅ 已给用户 {user_id} 扣除 {duration}\n会员到期时间：{expires}（UTC+8）"
+GRANT_EXPIRED = "✅ 已给用户 {user_id} 扣除 {duration}\n该用户会员已到期"
+GRANT_LIFETIME_TEXT = "⚠️ 用户 {user_id} 是永久会员，无需调整时长"
+GRANT_NO_MEMBERSHIP_TEXT = "ℹ️ 用户 {user_id} 当前没有有效会员，无法减少时长"
 
 
 def plan_label(months: int) -> str:
-	"""档位文案：已知档位带名称，其它按「N 个月」。"""
+	"""档位文案：永久 / 已知档位带名称，其它按「N 个月」。"""
 	return PLAN_LABELS.get(int(months), f"{months} 个月")
+
+
+def grant_duration(months: int) -> str:
+	"""`/grant` 文案里的时长：月数 + 折算天数（如「3 个月（91 天）」）。"""
+	value = int(months)
+	return f"{abs(value)} 个月（{abs(plan_days(value))} 天）"
 
 
 def format_time(moment: datetime) -> str:
@@ -98,14 +122,21 @@ def parse_int(value: Any) -> int | None:
 		return None
 
 
-def mask_code(code: str) -> str:
-	"""日志里只留前 4 位，避免完整激活码落盘泄露。"""
-	return f"{code[:4]}…" if code else ""
+def expiry_detail(record: Any) -> str:
+	"""已使用码的到期描述：定时会员显示到期时间，永久码显示「永久会员」。"""
+	expires = parse_iso(str(record.get("expires_at") or ""))
+	if expires:
+		return f"会员到期 {format_time(expires)}"
+	if parse_int(record.get("plan_months")) == PLAN_LIFETIME:
+		return "永久会员"
+	return "到期时间未知"
 
 
 def status_text(status: JsonDict, *, with_usage: bool = True) -> str:
 	"""`/redeem` 不带参数时的会员状态提示。"""
-	if not status.active:
+	if status.lifetime:
+		text = LIFETIME_ACTIVE
+	elif not status.active:
 		text = NO_MEMBER
 	else:
 		expires = parse_iso(str(status.expires_at or ""))
@@ -174,9 +205,15 @@ async def redeem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		logger.info(
 			"用户激活成功 user=%s plan=%s code=%s",
 			user.id, result.plan_months, mask_code(result.code))
+		if result.plan_months == PLAN_LIFETIME:
+			await message.reply_text(REDEEM_SUCCESS_LIFETIME)
+			return
 		await message.reply_text(REDEEM_SUCCESS.format(
 			plan=plan_label(result.plan_months),
 			expires=format_time(result.expires_at)))
+		return
+	if result.status == ACTIVATION_LIFETIME:
+		await message.reply_text(REDEEM_ALREADY_LIFETIME)
 		return
 	if result.status == ACTIVATION_RATE_LIMITED:
 		await message.reply_text(REDEEM_RATE_LIMITED.format(
@@ -199,7 +236,8 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		return
 
 	months = parse_int(args[0])
-	if months is None or months not in ACTIVATION_CODE_PLANS:
+	if months is None or not (
+			months == PLAN_LIFETIME or months in ACTIVATION_CODE_PLANS):
 		await message.reply_text(GENCODE_USAGE)
 		return
 	count = 1
@@ -245,12 +283,9 @@ async def revokecode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 		"/revokecode user=%s code=%s previous=%s",
 		user.id, mask_code(code), record.get("status"))
 	if record.get("status") == STATUS_USED or record.get("tg_user_id"):
-		expires = parse_iso(str(record.get("expires_at") or ""))
 		await message.reply_text(REVOKE_USED_WARNING.format(
 			user_id=record.get("tg_user_id") or "未知",
-			expires=(
-				format_time(expires) if expires
-				else record.get("expires_at") or "未知")))
+			expires=expiry_detail(record)))
 		return
 	await message.reply_text(REVOKE_DONE_TEXT.format(code=code))
 
@@ -268,12 +303,34 @@ async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 	user_id = args[0].strip()
 	months = parse_int(args[1])
-	if not user_id.isdigit() or months is None or not (0 < months <= MAX_GRANT_MONTHS):
+	if (not user_id.isdigit() or months is None or months == 0
+			or abs(months) > MAX_GRANT_MONTHS):
 		await message.reply_text(GRANT_USAGE)
 		return
 
-	expires = MembershipService().grant(user_id, months)
+	result = MembershipService().grant(user_id, months)
+	if result.status == GRANT_LIFETIME:
+		await message.reply_text(GRANT_LIFETIME_TEXT.format(user_id=user_id))
+		return
+	if result.status == GRANT_NO_MEMBERSHIP:
+		await message.reply_text(
+			GRANT_NO_MEMBERSHIP_TEXT.format(user_id=user_id))
+		return
+
+	duration = grant_duration(months)
+	if months > 0:
+		text = GRANT_DONE.format(
+			user_id=user_id,
+			duration=duration,
+			expires=format_time(result.expires_at))
+	elif result.active:
+		text = GRANT_REDUCED.format(
+			user_id=user_id,
+			duration=duration,
+			expires=format_time(result.expires_at))
+	else:
+		text = GRANT_EXPIRED.format(user_id=user_id, duration=duration)
 	logger.info(
-		"/grant admin=%s target=%s months=%s", user.id, user_id, months)
-	await message.reply_text(GRANT_DONE.format(
-		user_id=user_id, plan=plan_label(months), expires=format_time(expires)))
+		"/grant admin=%s target=%s months=%s days=%s active=%s",
+		user.id, user_id, months, result.duration_days, result.active)
+	await message.reply_text(text)
