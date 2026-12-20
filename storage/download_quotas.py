@@ -11,7 +11,11 @@
 产品语义：
   - 每天基础 `AUTHOR_DOWNLOAD_DAILY_LIMIT` 次，按 UTC+8 自然日重置；
   - 每次成功的公开分享给该用户当天 +`AUTHOR_DOWNLOAD_SHARE_BONUS` 次；
-  - 当天可用上限 = min(基础 + bonus * 分享奖励, `AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT`)；
+  - 非会员当天上限 = min(基础 + bonus * 分享奖励, `AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT`)；
+  - 会员当天上限 = min(基础 + `AUTHOR_DOWNLOAD_MEMBER_BONUS` + bonus * 分享奖励,
+    `AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT`)；
+  - 会员状态是**读时输入**：上限每次按「当前是否会员 + 当天 bonus」现算，不写进记录，
+    会员到期 / 被扣减当天上限立即回落；
   - 只保留当天的用户记录，跨天读盘 / 读写时自动清掉旧记录；
   - 消费 / 退款都在进程内锁里完成，并发下载不会超出额度。
 """
@@ -39,6 +43,8 @@ class DownloadQuotaStore(JsonStore):
 		daily_limit: int | None = None,
 		share_bonus: int | None = None,
 		max_limit: int | None = None,
+		member_bonus: int | None = None,
+		member_max_limit: int | None = None,
 		today: Callable[[], object] | None = None,
 	) -> None:
 		if path is None:
@@ -47,6 +53,10 @@ class DownloadQuotaStore(JsonStore):
 		self.daily_limit = max(0, config_default(daily_limit, "AUTHOR_DOWNLOAD_DAILY_LIMIT"))
 		self.share_bonus = max(0, config_default(share_bonus, "AUTHOR_DOWNLOAD_SHARE_BONUS"))
 		self.max_limit = max(0, config_default(max_limit, "AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT"))
+		self.member_bonus = max(0, config_default(
+			member_bonus, "AUTHOR_DOWNLOAD_MEMBER_BONUS"))
+		self.member_max_limit = max(0, config_default(
+			member_max_limit, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT"))
 		self._today = today or (lambda: utc8_today())
 		super().__init__(path)
 
@@ -83,19 +93,29 @@ class DownloadQuotaStore(JsonStore):
 
 	# ----- 读 -----
 
-	def limit_for(self, bonus: int) -> int:
-		"""当天可用上限：基础次数 + bonus * 分享奖励，封顶 max_limit。"""
-		return min(self.max_limit, self.daily_limit + max(0, bonus) * self.share_bonus)
+	def limit_for(self, bonus: int, *, is_member: bool = False) -> int:
+		"""当天可用上限：基础 + 会员加成（若会员）+ bonus * 分享奖励，按对应封顶截断。
 
-	def status(self, user_id: str | int) -> JsonDict:
-		"""当日快照：date / used / bonus / limit / remaining。"""
+		``member_max_limit <= 0`` 视为关闭会员档位，按非会员规则算。
+		"""
+		share = max(0, bonus) * self.share_bonus
+		if is_member and self.member_max_limit > 0:
+			return min(
+				self.member_max_limit,
+				self.daily_limit + self.member_bonus + share)
+		return min(self.max_limit, self.daily_limit + share)
+
+	def status(
+			self, user_id: str | int, *,
+			is_member: bool = False) -> JsonDict:
+		"""当日快照：date / used / bonus / limit / remaining（会员上限按当前状态现算）。"""
 		with self._lock:
 			self._maybe_reload()
 			self._prune()
 			entry = self._items.get(str(user_id))
 			used = max(0, to_int(entry.used)) if entry else 0
 			bonus = max(0, to_int(entry.bonus)) if entry else 0
-			limit = self.limit_for(bonus)
+			limit = self.limit_for(bonus, is_member=is_member)
 			return JsonDict(
 				date=self._today_key(),
 				used=used,
@@ -104,12 +124,12 @@ class DownloadQuotaStore(JsonStore):
 				remaining=max(0, limit - used),
 			)
 
-	def remaining(self, user_id: str | int) -> int:
-		return int(self.status(user_id).remaining or 0)
+	def remaining(self, user_id: str | int, *, is_member: bool = False) -> int:
+		return int(self.status(user_id, is_member=is_member).remaining or 0)
 
 	# ----- 写 -----
 
-	def consume(self, user_id: str | int) -> bool:
+	def consume(self, user_id: str | int, *, is_member: bool = False) -> bool:
 		"""扣一次下载作者额度；额度不足返回 False（不写盘）。"""
 		with self._lock:
 			self._maybe_reload()
@@ -118,7 +138,7 @@ class DownloadQuotaStore(JsonStore):
 			entry = self._items.get(key)
 			used = max(0, to_int(entry.used)) if entry else 0
 			bonus = max(0, to_int(entry.bonus)) if entry else 0
-			limit = self.limit_for(bonus)
+			limit = self.limit_for(bonus, is_member=is_member)
 			if used >= limit:
 				return False
 			self._items[key] = JsonDict(
@@ -144,7 +164,7 @@ class DownloadQuotaStore(JsonStore):
 			entry["used"] = used - 1
 			self._persist()
 
-	def add_share_bonus(self, user_id: str | int) -> int:
+	def add_share_bonus(self, user_id: str | int, *, is_member: bool = False) -> int:
 		"""公开分享成功：当天奖励按 share_bonus 增加；已达上限时不写盘。返回更新后的当天上限。"""
 		with self._lock:
 			self._maybe_reload()
@@ -153,11 +173,15 @@ class DownloadQuotaStore(JsonStore):
 			entry = self._items.get(key)
 			used = max(0, to_int(entry.used)) if entry else 0
 			bonus = max(0, to_int(entry.bonus)) if entry else 0
-			limit = self.limit_for(bonus)
-			if self.share_bonus <= 0 or limit >= self.max_limit:
+			cap = (
+				self.member_max_limit
+				if is_member and self.member_max_limit > 0
+				else self.max_limit)
+			limit = self.limit_for(bonus, is_member=is_member)
+			if self.share_bonus <= 0 or limit >= cap:
 				return limit
 			next_bonus = bonus + 1
-			next_limit = self.limit_for(next_bonus)
+			next_limit = self.limit_for(next_bonus, is_member=is_member)
 			if next_limit <= limit:
 				return limit
 			self._items[key] = JsonDict(

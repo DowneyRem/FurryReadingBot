@@ -115,6 +115,11 @@ class MemberStore(JsonStore):
 		)
 
 
+	def is_active(self, user_id: str | int, *, now: datetime | None = None) -> bool:
+		"""当前是否为有效会员（等价于 ``status().active``，供其他服务读时判断）。"""
+		return bool(self.status(user_id, now=now).active)
+
+
 _default_store: MemberStore | None = None
 
 
