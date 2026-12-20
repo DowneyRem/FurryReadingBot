@@ -1,12 +1,12 @@
-"""会员激活码命令：用户 `/redeem`，管理员 `/gencode`、`/revokecode`、`/grant`。
+"""会员激活码命令：用户 `/redeem`，管理员 `/codeadd`、`/coderemove`、`/grant`。
 
 产品语义：
 
   - `/redeem <激活码>`：只在私聊可用（群里发码容易被别人抢注）；激活码绑定
     第一个激活的 TG 用户，之后再提交一律回「无效或已被使用」，不透露是谁用了；
-  - `/gencode [月数] [数量]`：管理员按档位批量生成未使用码，一行一个方便直接粘到
+  - `/codeadd [月数] [数量]`：管理员按档位批量生成未使用码，一行一个方便直接粘到
     爱发电「自动随机回复」码池；不带参数查看各档位余量；
-  - `/revokecode <激活码>`：管理员作废（泄露 / 退款）；已使用码只标记作废，
+  - `/coderemove <激活码>`：管理员作废（泄露 / 退款）；已使用码只标记作废，
     不自动扣会员，回复里会带上绑定用户与到期时间提醒人工处理；
   - `/grant <用户ID> <月数>`：管理员手动加减会员（正数加、负数扣，与激活共用固定天数规则）。
 
@@ -63,7 +63,7 @@ NO_MEMBER = "ℹ️ 你当前没有有效会员"
 MEMBER_ACTIVE = "✅ 会员有效期至：{expires}（UTC+8）"
 
 GENCODE_USAGE = "\n".join([
-	"用法：/gencode <月数> [数量]",
+	"用法：/codeadd <月数> [数量]",
 	f"可用月数：{' / '.join(str(m) for m in ACTIVATION_CODE_PLANS)}",
 	f"数量默认 1，单次最多 {ACTIVATION_MAX_BATCH}；不带参数查看码池余量",
 ])
@@ -71,7 +71,7 @@ GENCODE_TOO_MANY = f"⚠️ 单次最多生成 {ACTIVATION_MAX_BATCH} 个"
 GENCODE_HEADER = (
 	"✅ 已生成 {count} 个「{plan}」激活码\n"
 	"以下每行一个，可直接粘贴到爱发电的自动随机回复：\n")
-REVOKE_USAGE = "用法：/revokecode <激活码>"
+REVOKE_USAGE = "用法：/coderemove <激活码>"
 REVOKE_NOT_FOUND_TEXT = "❌ 没有这个激活码"
 REVOKE_ALREADY_TEXT = "ℹ️ 激活码 {code} 已经是作废状态"
 REVOKE_DONE_TEXT = "✅ 已作废激活码 {code}"
@@ -205,7 +205,7 @@ async def redeem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/gencode [月数] [数量]：管理员生成激活码（不带参数看码池余量）。"""
+	"""/codeadd [月数] [数量]：管理员生成激活码（不带参数看码池余量）。"""
 	if not await _require_admin(update, context):
 		return
 	message = update.effective_message
@@ -233,12 +233,12 @@ async def gencode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 	codes = service.generate(months, count)
 	logger.info(
-		"/gencode user=%s plan=%s count=%s", user.id, months, len(codes))
+		"/codeadd user=%s plan=%s count=%s", user.id, months, len(codes))
 	await message.reply_text(batch_text(months, codes))
 
 
 async def revokecode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-	"""/revokecode <激活码>：管理员作废（泄露 / 退款）。"""
+	"""/coderemove <激活码>：管理员作废（泄露 / 退款）。"""
 	if not await _require_admin(update, context):
 		return
 	message = update.effective_message
@@ -260,7 +260,7 @@ async def revokecode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 		return
 
 	logger.info(
-		"/revokecode user=%s code=%s previous=%s",
+		"/coderemove user=%s code=%s previous=%s",
 		user.id, mask_code(code), record.get("status"))
 	if record.get("status") == STATUS_USED or record.get("tg_user_id"):
 		await message.reply_text(REVOKE_USED_WARNING.format(

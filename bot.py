@@ -118,8 +118,8 @@ def build_app() -> Application:
 	# /redeem：私聊激活会员（激活码绑定第一个激活的 TG 用户）
 	app.add_handler(CommandHandler("redeem", redeem))
 	# 管理员：生成 / 作废激活码与手动加会员
-	app.add_handler(CommandHandler("gencode", gencode))
-	app.add_handler(CommandHandler("revokecode", revokecode))
+	app.add_handler(CommandHandler("codeadd", gencode))
+	app.add_handler(CommandHandler("coderemove", revokecode))
 	app.add_handler(CommandHandler("grant", grant_cmd))
 	
 	# 注册「非命令的私聊文字」

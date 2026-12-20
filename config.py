@@ -90,7 +90,7 @@ ACTIVATION_CODE_GROUP_LEN = 4
 ACTIVATION_MAX_ATTEMPTS = 5
 ACTIVATION_ATTEMPT_WINDOW_SECONDS = 60
 ACTIVATION_COOLDOWN_SECONDS = 300
-#    单次 /gencode 最多生成数量（一条消息装得下，也避免脚本一次拉太多）
+#    单次 /codeadd 最多生成数量（一条消息装得下，也避免脚本一次拉太多）
 ACTIVATION_MAX_BATCH = 100
 
 
