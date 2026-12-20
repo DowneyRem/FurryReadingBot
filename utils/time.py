@@ -35,11 +35,7 @@ DAYS_PER_MONTH = 30
 
 
 def plan_days(months: int) -> int:
-	"""会员月数折算成天数：已知档位按固定天数，其它按 30 天/月；负数表示扣除。
-
-	注意：``-1`` 在激活码里是「永久会员」哨兵，不是扣 1 个月；
-	调用方要先把永久会员分支掉，再对普通月数调用本函数。
-	"""
+	"""会员月数折算成天数：已知档位按固定天数，其它按 30 天/月；负数表示扣除。"""
 	count = int(months)
 	days = PLAN_MONTH_DAYS.get(abs(count), abs(count) * DAYS_PER_MONTH)
 	return -days if count < 0 else days
