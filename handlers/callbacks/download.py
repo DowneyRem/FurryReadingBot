@@ -45,12 +45,22 @@ def forbidden_text(status: str, author_name: str) -> str:
 
 
 def quota_text(error: DownloadQuotaExceededError) -> str:
-	"""下载作者次数用完时的用户提示：把当天规则和上限说清楚。"""
+	"""下载作者次数用完时的用户提示：把当天规则和上限说清楚（会员 / 非会员）。"""
+	if error.is_member:
+		return (
+			f"今日下载作者次数已用完（{error.used}/{error.limit} 次）。"
+			f"会员每天基础 {error.base_limit + error.member_bonus} 次，"
+			f"每公开分享一次可增加 {error.share_bonus} 次，"
+			f"最多 {error.member_max_limit} 次，请明天再试。"
+		)
+	upgrade = (
+		f"；开通会员可提升至每天最多 {error.member_max_limit} 次"
+		if error.member_max_limit > error.max_limit else "")
 	return (
 		f"今日下载作者次数已用完（{error.used}/{error.limit} 次）。"
 		f"每天可下载作者 {error.base_limit} 次，"
 		f"每公开分享一次可增加 {error.share_bonus} 次，"
-		f"最多 {error.max_limit} 次，请明天再试。"
+		f"最多 {error.max_limit} 次{upgrade}，请明天再试。"
 	)
 
 
