@@ -4,6 +4,7 @@
 
   - `/redeem <激活码>`：只在私聊可用（群里发码容易被别人抢注）；激活码绑定
     第一个激活的 TG 用户，之后再提交一律回「无效或已被使用」，不透露是谁用了；
+    不带参数查会员状态：无会员时引导 `/sponsor` 购买，有效期内提示 `/sponsor` 续费；
   - `/codeadd [月数] [数量]`：管理员按档位批量生成未使用码，一行一个方便直接粘到
     爱发电「自动随机回复」码池；不带参数查看各档位余量；
   - `/coderemove <激活码>`：管理员作废（泄露 / 退款）；已使用码只标记作废，
@@ -60,6 +61,8 @@ REDEEM_INVALID = "❌ 激活码无效或已被使用"
 REDEEM_RATE_LIMITED = "⏳ 尝试过于频繁，请 {wait} 后再试"
 REDEEM_SUCCESS = "✅ 激活成功：{plan}\n会员到期时间：{expires}（UTC+8）"
 NO_MEMBER = "ℹ️ 你当前没有有效会员"
+SPONSOR_HINT = "🛒 购买会员激活码：/sponsor"
+RENEW_HINT = "🔄 续费会员：/sponsor"
 MEMBER_ACTIVE = "✅ 会员有效期至：{expires}（UTC+8）"
 
 GENCODE_USAGE = "\n".join([
@@ -122,14 +125,20 @@ def expiry_detail(record: Any) -> str:
 
 
 def status_text(status: JsonDict, *, with_usage: bool = True) -> str:
-	"""`/redeem` 不带参数时的会员状态提示。"""
+	"""`/redeem` 不带参数时的会员状态提示：无会员引导 `/sponsor` 购买，有效期内提示续费。"""
 	if not status.active:
-		text = NO_MEMBER
+		lines = [NO_MEMBER]
+		if with_usage:
+			lines.append(SPONSOR_HINT)
 	else:
 		expires = parse_iso(str(status.expires_at or ""))
-		text = MEMBER_ACTIVE.format(
-			expires=format_time(expires) if expires else status.expires_at)
-	return f"{text}\n{REDEEM_USAGE}" if with_usage else text
+		lines = [MEMBER_ACTIVE.format(
+			expires=format_time(expires) if expires else status.expires_at)]
+		if with_usage:
+			lines.append(RENEW_HINT)
+	if with_usage:
+		lines.append(REDEEM_USAGE)
+	return "\n".join(lines)
 
 
 def stats_text(stats: dict[int, JsonDict]) -> str:
