@@ -6,19 +6,21 @@
     ``0O1I``；默认 5 组 × 4 = 20 字符，空间约 ``32^20 ≈ 2^100``，撞不出来；
   - **入库去重**：以规范化后的码作为 JSON 的键（唯一约束），重复就重抽；
   - **时长只信元数据**：码字符串本身不带月数，`plan_months` 存在记录里，
-    改前缀骗不了时长；
+    改前缀骗不了时长；``PLAN_LIFETIME``（``-1``）表示永久会员，
+    ``PLAN_NONE``（``0``）只是「非会员」的展示约定，**不能**作为激活码档位；
   - **一次性**：`mark_used()` 在跨进程文件锁内复查 `status == unused` 再写，
     并发抢同一个码只有一个请求能成功。
+  - **输入归一化**：NFKC（全角 → 半角）+ 大写 + 去空白/分隔符，用户手抄 / 粘贴更宽容。
 
 数据结构（``DATA_KEY = "codes"``，键 = 规范化后的码 ``XXXX-XXXX-...``）：
 
 	"K7M2-9PWH-3XNQ-T8BR-A3CD": {
 		"code": "K7M2-9PWH-3XNQ-T8BR-A3CD",
-		"plan_months": 1,
+		"plan_months": 1,            # -1 = 永久，>0 = 月数，0 非法
 		"status": "unused" | "used" | "revoked",
 		"tg_user_id": "",            # 激活后写入，绑定第一个激活的人
 		"activated_at": "",
-		"expires_at": "",            # 激活时算出的会员到期时间
+		"expires_at": "",            # 激活时算出的会员到期时间；永久码为空串
 		"created_at": "ISO 时间",
 		"order_no": ""               # 可选：爱发电订单号，方便对账
 	}
@@ -30,6 +32,8 @@ from __future__ import annotations
 
 import logging
 import secrets
+import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +54,10 @@ CODE_CHARS = frozenset(ALPHABET)
 # 用户输入里允许夹带的空白与分隔符（粘贴时常带空格）
 _SEPARATORS = frozenset("- \t\r\n\u3000")
 
+# 档位哨兵：-1 = 永久会员；0 = 非会员（仅展示用，不能作为码的档位）
+PLAN_LIFETIME = -1
+PLAN_NONE = 0
+
 STATUS_UNUSED = "unused"
 STATUS_USED = "used"
 STATUS_REVOKED = "revoked"
@@ -59,14 +67,22 @@ STATUSES = (STATUS_UNUSED, STATUS_USED, STATUS_REVOKED)
 _COLLISION_FACTOR = 100
 
 
+def mask_code(code: str) -> str:
+	"""日志脱敏：只保留前 4 位，避免完整激活码落盘泄露。"""
+	text = str(code or "")
+	return f"{text[:4]}…" if text else ""
+
+
 def normalize_code(raw: Any) -> str:
 	"""把用户输入规范化为 ``XXXX-XXXX-...``；格式不对返回空串。
 
-	大写化、去掉空白与分隔符后逐字符校验（必须在 ``ALPHABET`` 里），
-	长度必须在 16～32 之间；再按每组 4 个字符重新分段。
+	先做 NFKC（全角字母 / 数字 / 连接号转半角），再大写化、去掉空白与分隔符，
+	逐字符校验（必须在 ``ALPHABET`` 里），长度必须在 16～32 之间；
+	最后按每组 4 个字符重新分段。
 	"""
 	text = "".join(
-		ch for ch in str(raw or "").upper() if ch not in _SEPARATORS)
+		ch for ch in unicodedata.normalize("NFKC", str(raw or "")).upper()
+		if ch not in _SEPARATORS)
 	if not (MIN_CODE_CHARS <= len(text) <= MAX_CODE_CHARS):
 		return ""
 	if any(ch not in CODE_CHARS for ch in text):
@@ -81,6 +97,11 @@ def generate_code(groups: int = 5, group_len: int = GROUP_LEN) -> str:
 		for _ in range(groups)
 	]
 	return "-".join(parts)
+
+
+def _valid_plan(plan: int) -> bool:
+	"""码的档位是否合法：``PLAN_LIFETIME``（-1）或正整数；0 / 更小的负数非法。"""
+	return plan == PLAN_LIFETIME or plan > 0
 
 
 class ActivationCodeStore(JsonStore):
@@ -100,11 +121,12 @@ class ActivationCodeStore(JsonStore):
 			return None
 		code = normalize_code(info.get("code") or "")
 		plan = to_int(info.get("plan_months"))
-		if not code or plan <= 0:
+		if not code or not _valid_plan(plan):
 			return None
 		status = str(info.get("status") or STATUS_UNUSED).strip().lower()
 		if status not in STATUSES:
-			logger.warning("激活码 %s 状态 %r 无法识别，按作废处理", code, status)
+			logger.warning(
+				"激活码 %s 状态 %r 无法识别，按作废处理", mask_code(code), status)
 			status = STATUS_REVOKED
 		return JsonDict(
 			code=code,
@@ -135,12 +157,17 @@ class ActivationCodeStore(JsonStore):
 		"""
 		months = int(plan_months)
 		total = int(count)
-		if months <= 0:
-			raise ValueError(f"plan_months 必须为正整数：{plan_months!r}")
+		if not _valid_plan(months):
+			raise ValueError(
+				f"plan_months 必须为 -1（永久）或正整数：{plan_months!r}")
 		if total <= 0:
 			raise ValueError(f"count 必须为正整数：{count!r}")
 		groups = int(config_default(groups, "ACTIVATION_CODE_GROUPS"))
 		group_len = int(config_default(group_len, "ACTIVATION_CODE_GROUP_LEN"))
+		if not (MIN_CODE_CHARS <= groups * group_len <= MAX_CODE_CHARS):
+			raise ValueError(
+				f"激活码长度 {groups}×{group_len}={groups * group_len} "
+				f"不在 {MIN_CODE_CHARS}～{MAX_CODE_CHARS} 之间（改配置会读不回旧码）")
 		created_at = utc_now_iso()
 		note = str(order_no or "")
 
@@ -221,10 +248,13 @@ class ActivationCodeStore(JsonStore):
 		raw_code: str,
 		user_id: str | int,
 		*,
-		now,
-		expires_at,
+		now: datetime,
+		expires_at: datetime | None,
 	) -> bool:
-		"""原子占用：只有 ``unused`` 才能改成 ``used`` 并绑定用户；并发只有一个成功。"""
+		"""原子占用：只有 ``unused`` 才能改成 ``used`` 并绑定用户；并发只有一个成功。
+
+		``expires_at`` 传 ``None`` 表示永久码（记录里的 ``expires_at`` 留空串）。
+		"""
 		code = normalize_code(raw_code)
 		if not code:
 			return False
@@ -236,7 +266,7 @@ class ActivationCodeStore(JsonStore):
 			item["status"] = STATUS_USED
 			item["tg_user_id"] = str(user_id)
 			item["activated_at"] = to_iso(now)
-			item["expires_at"] = to_iso(expires_at)
+			item["expires_at"] = to_iso(expires_at) if expires_at is not None else ""
 			self._persist()
 			return True
 
