@@ -40,7 +40,7 @@ PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
 	
 	BotCommand("furry", "申请收录兽人作者"),
 	BotCommand("black", "作者本人申请下架"),
-	BotCommand("sponsor", "众筹以及开源地址"),
+	BotCommand("sponsor", "会员购买以及开源地址"),
 	BotCommand("redeem", "激活会员"),
 )
 
@@ -48,7 +48,7 @@ PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
 GROUP_COMMANDS: tuple[BotCommand, ...] = (
 	BotCommand("help", "查看帮助"),
 	BotCommand("down", "下载分享指定小说"),
-	BotCommand("sponsor", "众筹以及开源地址"),
+	BotCommand("sponsor", "会员购买以及开源地址"),
 )
 
 ADMIN_PRIVATE_COMMANDS: tuple[BotCommand, ...] = (

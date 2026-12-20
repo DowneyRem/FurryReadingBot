@@ -23,7 +23,7 @@ USER_COMMANDS = (
 	"/furry <主页链接/ID> - 申请收录兽人作者",
 	"/black <主页链接/ID> - 申请下架作者作品",
 	"",
-	"/sponsor - 众筹 & 代码开源",
+	"/sponsor - 会员购买 & 开源支持",
 	"/redeem <激活码> - 激活/查询会员（私聊）",
 	"/promote [用户名/UID] - 申请 Bot 管理权限",
 )
