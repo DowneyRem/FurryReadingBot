@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 
 from storage.activation_codes import (
 	ALPHABET,
-	PLAN_LIFETIME,
 	STATUS_REVOKED,
 	STATUS_UNUSED,
 	STATUS_USED,
@@ -74,7 +73,7 @@ def test_generate_codes_are_unique_and_persist(tmp_path) -> None:
 def test_generate_rejects_bad_arguments(tmp_path) -> None:
 	store = _store(tmp_path)
 
-	for months, count in ((0, 1), (-2, 1), (1, 0), (1, -1)):
+	for months, count in ((0, 1), (-1, 1), (-2, 1), (1, 0), (1, -1)):
 		try:
 			store.generate(months, count)
 		except ValueError:
@@ -88,21 +87,6 @@ def test_generate_rejects_bad_arguments(tmp_path) -> None:
 	else:  # pragma: no cover
 		raise AssertionError("非法码长度应被拒绝")
 	assert store.stats() == {}
-
-
-def test_generate_lifetime_code_and_claim_without_expiry(tmp_path) -> None:
-	store = _store(tmp_path)
-
-	code = store.generate(PLAN_LIFETIME, 1)[0]
-
-	record = store.lookup(code)
-	assert record.plan_months == PLAN_LIFETIME
-	assert record.status == STATUS_UNUSED
-	assert store.mark_used(
-		code, "42", now=NOW, expires_at=None) is True
-	used = store.lookup(code)
-	assert used.status == STATUS_USED
-	assert used.expires_at == ""
 
 
 def test_normalize_code_accepts_user_variants() -> None:
@@ -218,21 +202,26 @@ def test_invalid_records_are_dropped_and_unknown_status_revoked(tmp_path) -> Non
 	assert store.lookup(valid).plan_months == 3
 	assert store.lookup(weird).status == STATUS_REVOKED
 
-	# 永久码（plan_months=-1）是合法记录，expires_at 留空；更小的负数才算坏数据
-	life = "P7M2-9PWH-3XNQ-T8BR-A3CD"
+	# 非正数档位都不是合法码记录（0 / -1 / -2）
+	neg_zero = "Z7M2-9PWH-3XNQ-T8BR-A3CD"
+	neg_one = "P7M2-9PWH-3XNQ-T8BR-A3CD"
+	neg_two = "N7M2-9PWH-3XNQ-T8BR-A3CD"
 	path.write_text(
 		json.dumps({
 			"codes": {
-				life: {"code": life, "plan_months": -1, "status": "unused"},
-				"neg": {"code": "N7M2-9PWH-3XNQ-T8BR-A3CD",
-					"plan_months": -2, "status": "unused"},
+				neg_zero: {"code": neg_zero, "plan_months": 0,
+					"status": "unused"},
+				neg_one: {"code": neg_one, "plan_months": -1,
+					"status": "unused"},
+				neg_two: {"code": neg_two, "plan_months": -2,
+					"status": "unused"},
 			},
 		}),
 		encoding="utf-8",
 	)
-	lifetime_store = ActivationCodeStore(path=path)
-	assert lifetime_store.lookup(life).plan_months == PLAN_LIFETIME
-	assert lifetime_store.lookup("N7M2-9PWH-3XNQ-T8BR-A3CD") is None
+	reloaded = ActivationCodeStore(path=path)
+	for bad_code in (neg_zero, neg_one, neg_two):
+		assert reloaded.lookup(bad_code) is None
 
 
 def test_unknown_status_warning_masks_full_code(tmp_path, caplog) -> None:

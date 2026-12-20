@@ -15,10 +15,8 @@ from handlers.start import ADMIN_COMMANDS, USER_COMMANDS, help_text
 from policy.admin import AdminDecision
 from services.membership_service import (
 	ACTIVATION_INVALID,
-	ACTIVATION_LIFETIME,
 	ACTIVATION_OK,
 	ACTIVATION_RATE_LIMITED,
-	GRANT_LIFETIME,
 	GRANT_NO_MEMBERSHIP,
 	GRANT_OK,
 	REVOKE_ALREADY,
@@ -28,11 +26,7 @@ from services.membership_service import (
 	GrantResult,
 	RevokeResult,
 )
-from storage.activation_codes import (
-	PLAN_LIFETIME,
-	STATUS_UNUSED,
-	STATUS_USED,
-)
+from storage.activation_codes import STATUS_UNUSED, STATUS_USED
 from utils.json import JsonDict
 
 # handlers/__init__ 导出的 redeem 等是函数，会遮住同名子模块，这里显式取模块
@@ -200,46 +194,6 @@ def test_redeem_invalid_reply_does_not_leak_reason(monkeypatch) -> None:
 	assert update.effective_message.replies == ["❌ 激活码无效或已被使用"]
 
 
-def test_redeem_without_args_reports_lifetime_membership(monkeypatch) -> None:
-	service = patch_service(monkeypatch)
-	service.member = JsonDict(
-		active=True, lifetime=True, plan_months=PLAN_LIFETIME, expires_at="")
-	update = FakeUpdate()
-
-	run(activation_module.redeem(update, FakeContext()))
-
-	assert "永久会员" in update.effective_message.replies[0]
-
-
-def test_redeem_lifetime_success(monkeypatch) -> None:
-	service = patch_service(monkeypatch)
-	service.activation = ActivationResult(
-		ACTIVATION_OK,
-		code="AAAA-BBBB-CCCC-DDDD-EEEE",
-		plan_months=PLAN_LIFETIME,
-	)
-	update = FakeUpdate()
-
-	run(activation_module.redeem(update, FakeContext("AAAA-BBBB")))
-
-	text = update.effective_message.replies[0]
-	assert "激活成功" in text
-	assert "永久" in text
-
-
-def test_redeem_already_lifetime_tells_code_not_consumed(monkeypatch) -> None:
-	service = patch_service(monkeypatch)
-	service.activation = ActivationResult(
-		ACTIVATION_LIFETIME, code="AAAA-BBBB-CCCC-DDDD-EEEE")
-	update = FakeUpdate()
-
-	run(activation_module.redeem(update, FakeContext("AAAA-BBBB")))
-
-	text = update.effective_message.replies[0]
-	assert "已经是永久会员" in text
-	assert "未被消耗" in text
-
-
 def test_redeem_rate_limited_reply(monkeypatch) -> None:
 	service = patch_service(monkeypatch)
 	service.activation = ActivationResult(
@@ -310,24 +264,11 @@ def test_gencode_generates_codes_one_per_line(monkeypatch) -> None:
 	assert "AAAA-BBBB-CCCC-DDDD-EEEE\nFFFF-GGGG-HHHH-JJJJ-KKKK" in text
 
 
-def test_gencode_accepts_lifetime_plan(monkeypatch) -> None:
-	patch_admin(monkeypatch)
-	service = patch_service(monkeypatch)
-	service.generated = ["AAAA-BBBB-CCCC-DDDD-EEEE"]
-	update = FakeUpdate()
-
-	run(activation_module.gencode(update, FakeContext("-1", "1")))
-
-	assert service.generate_calls == [(-1, 1)]
-	text = update.effective_message.replies[0]
-	assert "永久卡" in text
-
-
 def test_gencode_rejects_bad_plan_and_too_many(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
 
-	for plan in ("2", "-2", "0"):
+	for plan in ("2", "-1", "-2", "0"):
 		update = FakeUpdate()
 		run(activation_module.gencode(update, FakeContext(plan)))
 		assert "用法" in update.effective_message.replies[0]
@@ -403,27 +344,6 @@ def test_revokecode_warns_when_code_was_used(monkeypatch) -> None:
 	assert "不会自动撤销" in text
 
 
-def test_revokecode_warns_when_lifetime_code_was_used(monkeypatch) -> None:
-	patch_admin(monkeypatch)
-	service = patch_service(monkeypatch)
-	service.revoke_result = RevokeResult(
-		REVOKE_DONE,
-		JsonDict(
-			code="AAAA-BBBB-CCCC-DDDD-EEEE",
-			status=STATUS_USED,
-			tg_user_id="42",
-			plan_months=PLAN_LIFETIME,
-			expires_at="",
-		))
-	update = FakeUpdate()
-
-	run(activation_module.revokecode(update, FakeContext("AAAA-BBBB")))
-
-	text = update.effective_message.replies[0]
-	assert "已被用户 42 使用" in text
-	assert "永久会员" in text
-
-
 # ----- /grant -----
 
 def test_grant_rejects_bad_arguments(monkeypatch) -> None:
@@ -497,18 +417,14 @@ def test_grant_negative_can_expire_membership(monkeypatch) -> None:
 	assert "会员已到期" in text
 
 
-def test_grant_reports_lifetime_and_no_membership(monkeypatch) -> None:
+def test_grant_reports_no_membership(monkeypatch) -> None:
 	patch_admin(monkeypatch)
 	service = patch_service(monkeypatch)
-
-	service.grant_result = GrantResult(GRANT_LIFETIME, active=True)
-	update = FakeUpdate()
-	run(activation_module.grant_cmd(update, FakeContext("123456", "1")))
-	assert "永久会员，无需调整时长" in update.effective_message.replies[0]
-
 	service.grant_result = GrantResult(GRANT_NO_MEMBERSHIP)
 	update = FakeUpdate()
+
 	run(activation_module.grant_cmd(update, FakeContext("123456", "-1")))
+
 	assert "没有有效会员" in update.effective_message.replies[0]
 
 

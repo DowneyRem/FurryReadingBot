@@ -13,12 +13,10 @@ import pytest
 
 from services.membership_service import (
 	ACTIVATION_INVALID,
-	ACTIVATION_LIFETIME,
 	ACTIVATION_OK,
 	ACTIVATION_RATE_LIMITED,
 	ACTIVATION_REVOKED,
 	ACTIVATION_USED,
-	GRANT_LIFETIME,
 	GRANT_NO_MEMBERSHIP,
 	GRANT_OK,
 	REVOKE_ALREADY,
@@ -29,7 +27,6 @@ from services.membership_service import (
 	next_expires_at,
 )
 from storage.activation_codes import (
-	PLAN_LIFETIME,
 	PLAN_NONE,
 	STATUS_REVOKED,
 	STATUS_UNUSED,
@@ -89,9 +86,10 @@ def test_next_expires_at_stacks_only_when_still_active() -> None:
 	assert next_expires_at(None, 1, NOW) == NOW + 30 * DAY
 	assert next_expires_at(NOW - DAY, 1, NOW) == NOW + 30 * DAY
 	assert next_expires_at(future, 1, NOW) == future + 30 * DAY
-	# 永久哨兵不能当作定时月数传进来
-	with pytest.raises(ValueError):
-		next_expires_at(None, PLAN_LIFETIME, NOW)
+	# 非正数不能当作定时月数传进来
+	for bad in (0, -1):
+		with pytest.raises(ValueError):
+			next_expires_at(None, bad, NOW)
 
 
 # ----- 激活 -----
@@ -178,52 +176,14 @@ def test_invalid_and_revoked_codes_are_rejected(tmp_path) -> None:
 	assert members.expires_at(42) is None
 
 
-# ----- 永久会员 -----
+# ----- 非会员状态 -----
 
-def test_lifetime_code_activates_forever(tmp_path) -> None:
-	service, codes, members = _service(tmp_path)
-	code = codes.generate(PLAN_LIFETIME, 1)[0]
-
-	result = service.activate(42, code)
-
-	assert result.ok
-	assert result.plan_months == PLAN_LIFETIME
-	assert result.expires_at is None
-	record = codes.lookup(code)
-	assert record.status == STATUS_USED
-	assert record.tg_user_id == "42"
-	assert record.expires_at == ""
-	assert members.is_lifetime(42) is True
-	assert members.expires_at(42) is None
-	status = service.member_status(42)
-	assert status.active is True
-	assert status.lifetime is True
-	assert status.plan_months == PLAN_LIFETIME
-	assert service.is_member(42) is True
-	# 十年后依然有效
-	assert members.status(42, now=NOW + 3650 * DAY).active is True
-
-
-def test_lifetime_member_does_not_consume_more_codes(tmp_path) -> None:
-	service, codes, _ = _service(tmp_path)
-	first = codes.generate(PLAN_LIFETIME, 1)[0]
-	second = codes.generate(PLAN_LIFETIME, 1)[0]
-	timed = codes.generate(1, 1)[0]
-	assert service.activate(42, first).ok
-
-	assert service.activate(42, second).status == ACTIVATION_LIFETIME
-	assert codes.lookup(second).status == STATUS_UNUSED
-	assert service.activate(42, timed).status == ACTIVATION_LIFETIME
-	assert codes.lookup(timed).status == STATUS_UNUSED
-
-
-def test_lifetime_member_status_for_non_member_is_zero(tmp_path) -> None:
+def test_non_member_status_plan_months_is_zero(tmp_path) -> None:
 	service, _, _ = _service(tmp_path)
 
 	status = service.member_status(42)
 
 	assert status.active is False
-	assert status.lifetime is False
 	assert status.plan_months == PLAN_NONE
 
 
@@ -410,15 +370,6 @@ def test_grant_negative_without_membership(tmp_path) -> None:
 	assert expired.status == GRANT_NO_MEMBERSHIP
 
 
-def test_grant_on_lifetime_member_is_rejected(tmp_path) -> None:
-	service, _, members = _service(tmp_path)
-	members.set_lifetime(42, now=NOW)
-
-	assert service.grant(42, 1).status == GRANT_LIFETIME
-	assert service.grant(42, -1).status == GRANT_LIFETIME
-	assert members.is_lifetime(42) is True
-
-
 # ----- 会员表 -----
 
 def test_member_store_status_and_persistence(tmp_path) -> None:
@@ -426,7 +377,6 @@ def test_member_store_status_and_persistence(tmp_path) -> None:
 	store = MemberStore(path=path)
 	empty = store.status(42, now=NOW)
 	assert empty.active is False
-	assert empty.lifetime is False
 	assert empty.plan_months == PLAN_NONE
 	assert empty.remaining_seconds == 0
 
@@ -434,7 +384,6 @@ def test_member_store_status_and_persistence(tmp_path) -> None:
 	store.set_expires_at(42, expires, plan_months=1, now=NOW)
 	status = store.status(42, now=NOW)
 	assert status.active is True
-	assert status.lifetime is False
 	assert status.plan_months == 1
 	assert status.remaining_seconds == 30 * 24 * 3600
 	assert status.expires_at
@@ -448,24 +397,11 @@ def test_member_store_status_and_persistence(tmp_path) -> None:
 	assert other.expires_at(42) == expires
 
 
-def test_member_store_lifetime(tmp_path) -> None:
-	path = tmp_path / "members.json"
-	store = MemberStore(path=path)
+def test_member_store_rejects_negative_plan(tmp_path) -> None:
+	store = MemberStore(path=tmp_path / "members.json")
 
-	store.set_lifetime(42, now=NOW)
-
-	status = store.status(42, now=NOW + 3650 * DAY)
-	assert status.active is True
-	assert status.lifetime is True
-	assert status.plan_months == PLAN_LIFETIME
-	assert status.expires_at == ""
-	assert store.is_lifetime(42) is True
-	assert store.expires_at(42) is None
-	assert MemberStore(path=path).is_lifetime(42) is True
-	# 传负的 plan_months 给 set_expires_at 会被拒绝（永久只能走 set_lifetime）
 	with pytest.raises(ValueError):
-		store.set_expires_at(
-			42, NOW + DAY, plan_months=PLAN_LIFETIME, now=NOW)
+		store.set_expires_at(42, NOW + DAY, plan_months=-1, now=NOW)
 
 
 def test_member_store_drops_invalid_records(tmp_path) -> None:
@@ -474,8 +410,10 @@ def test_member_store_drops_invalid_records(tmp_path) -> None:
 		"updated_at": "2026-12-20T00:00:00+0000",
 		"members": {
 			"bad": {"expires_at": "not-a-time"},
-			"neg": {"plan_months": -2, "expires_at": "2027-01-20T00:00:00+0000"},
-			"life": {"plan_months": -1, "expires_at": ""},
+			"neg": {"plan_months": -2,
+				"expires_at": "2027-01-20T00:00:00+0000"},
+			"neg1": {"plan_months": -1,
+				"expires_at": "2027-01-20T00:00:00+0000"},
 			"42": {"plan_months": 3,
 				"expires_at": "2027-01-20T00:00:00+0000", "updated_at": ""},
 		},
@@ -484,7 +422,6 @@ def test_member_store_drops_invalid_records(tmp_path) -> None:
 
 	assert store.expires_at("bad") is None
 	assert store.expires_at("neg") is None
-	assert store.is_lifetime("life") is True
-	assert store.is_lifetime(42) is False
+	assert store.expires_at("neg1") is None
 	assert store.expires_at(42) == datetime(2027, 1, 20, tzinfo=timezone.utc)
 	assert store.status(42, now=NOW).plan_months == 3
