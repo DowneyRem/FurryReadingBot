@@ -22,6 +22,7 @@ from services.share_service import ShareResult, ShareService
 from services.webdav_service import WebDAVResult
 from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
+from storage.members import MemberStore
 from storage.share_records import ShareRecordStore
 
 
@@ -79,6 +80,7 @@ def patch_handler(monkeypatch, tmp_path, *, link=""):
 			path=tmp_path / "share_records.json", cooldown_days=1),
 		quotas=DownloadQuotaStore(
 			path=tmp_path / "download_quotas.json"),
+		members=MemberStore(path=tmp_path / "members.json"),
 		channels=("channel",),
 		group="",
 		support_text="频道",
@@ -230,6 +232,7 @@ def patch_transit(
 	service = ShareService(
 		cache=cache,
 		records=records,
+		members=MemberStore(path=tmp_path / "members.json"),
 		policy=FakeAuthorPolicy(),
 	)
 	monkeypatch.setattr(share_handler, "ShareService", lambda: service)

@@ -15,6 +15,7 @@ from services.review_service import ReviewService
 from services.share_service import ShareService
 from storage import ListManager, get_lists
 from storage.download_quotas import DownloadQuotaStore
+from storage.members import MemberStore
 
 
 def test_get_lists_is_singleton() -> None:
@@ -49,3 +50,10 @@ def test_injected_quota_store_wins(tmp_path) -> None:
 	own = DownloadQuotaStore(path=tmp_path / "download_quotas.json")
 	assert DownloadService(quotas=own).quotas is own
 	assert ShareService(quotas=own).quotas is own
+
+
+def test_injected_member_store_wins(tmp_path) -> None:
+	"""下载 / 分享读取会员上限的会员存储可注入，测试不碰真实 data/。"""
+	own = MemberStore(path=tmp_path / "members.json")
+	assert DownloadService(members=own).members is own
+	assert ShareService(members=own).members is own

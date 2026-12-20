@@ -215,7 +215,8 @@ def test_quota_exceeded_replies_limit_rules(monkeypatch) -> None:
 
 	async def fake_deliver(self, action, link, *, upload, user_id=None):
 		raise DownloadQuotaExceededError(
-			used=2, limit=2, base_limit=2, share_bonus=1, max_limit=5)
+			used=2, limit=2, base_limit=2, share_bonus=1, max_limit=5,
+			member_max_limit=10)
 
 	monkeypatch.setattr(download_handler, "reply", fake_reply)
 	monkeypatch.setattr(
@@ -230,6 +231,34 @@ def test_quota_exceeded_replies_limit_rules(monkeypatch) -> None:
 	assert "每天可下载作者 2 次" in replies[0]
 	assert "每公开分享一次可增加 1 次" in replies[0]
 	assert "最多 5 次" in replies[0]
+	assert "开通会员可提升至每天最多 10 次" in replies[0]
+
+
+def test_quota_exceeded_replies_member_rules(monkeypatch) -> None:
+	"""会员用完额度：文案按会员基础（含加成）与会员封顶说明。"""
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs):
+		replies.append(text)
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None):
+		raise DownloadQuotaExceededError(
+			used=6, limit=6, base_limit=1, share_bonus=1, max_limit=5,
+			is_member=True, member_bonus=5, member_max_limit=10)
+
+	monkeypatch.setattr(download_handler, "reply", fake_reply)
+	monkeypatch.setattr(
+		DownloadService, "supports_action", classmethod(lambda cls, action: True))
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(), data=f"dan;{LINK}"))
+
+	assert len(replies) == 1
+	assert "今日下载作者次数已用完（6/6 次）" in replies[0]
+	assert "会员每天基础 6 次" in replies[0]
+	assert "最多 10 次" in replies[0]
+	assert "开通会员" not in replies[0]
 
 
 if __name__ == "__main__":

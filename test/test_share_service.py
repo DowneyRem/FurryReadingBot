@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 
@@ -19,7 +20,9 @@ from services.share_service import ShareRequest, ShareService
 from sources.tags import Vocabulary
 from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
+from storage.members import MemberStore
 from storage.share_records import ShareRecordStore
+from utils.time import utc_now
 
 
 def run(coro):
@@ -68,10 +71,12 @@ def make_service(
 	quotas = DownloadQuotaStore(
 		path=tmp_path / "download_quotas.json",
 		daily_limit=2, share_bonus=1, max_limit=5)
+	members = MemberStore(path=tmp_path / "members.json")
 	service = ShareService(
 		cache=cache,
 		records=records,
 		quotas=quotas,
+		members=members,
 		channels=channels,
 		group=group,
 		support_text=support,
@@ -672,6 +677,23 @@ def test_public_share_bonus_caps_at_max_limit(tmp_path) -> None:
 	status = service.quotas.status(42)
 	assert status.bonus == 3
 	assert status.limit == 5
+
+
+def test_member_public_share_bonus_uses_member_limit(tmp_path) -> None:
+	"""会员公开分享：上限按会员规则算（本测试配额 2 + 会员加成 5 + 分享 1 = 8）。"""
+	service, _cache, _records = make_service(tmp_path)
+	service.members.set_expires_at(
+		42, utc_now() + timedelta(days=30), plan_months=3)
+
+	result = run(service.share(
+		request(public=True), upload=uploader()))
+
+	assert result.status == "shared"
+	status = service.quotas.status(42, is_member=True)
+	assert status.bonus == 1
+	assert status.limit == 8
+	# 同一份当天记录按非会员看：2 + 分享 1 = 3
+	assert service.quotas.status(42).limit == 3
 
 
 def test_approve_transit_updates_file_id_and_records(tmp_path) -> None:

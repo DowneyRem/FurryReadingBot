@@ -157,6 +157,57 @@ def test_defaults_come_from_config(tmp_path) -> None:
 	assert store.daily_limit == config.AUTHOR_DOWNLOAD_DAILY_LIMIT
 	assert store.share_bonus == config.AUTHOR_DOWNLOAD_SHARE_BONUS
 	assert store.max_limit == config.AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT
+	assert store.member_bonus == config.AUTHOR_DOWNLOAD_MEMBER_BONUS
+	assert store.member_max_limit == config.AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT
+
+
+def test_member_limits_and_share_bonus(tmp_path) -> None:
+	store = DownloadQuotaStore(
+		path=tmp_path / "download_quotas.json",
+		daily_limit=1, share_bonus=1, max_limit=5,
+		member_bonus=5, member_max_limit=10)
+
+	assert store.limit_for(0) == 1
+	assert store.limit_for(0, is_member=True) == 6
+	assert store.limit_for(4) == 5
+	assert store.limit_for(4, is_member=True) == 10
+	assert store.limit_for(9, is_member=True) == 10
+	assert [store.add_share_bonus("42", is_member=True) for _ in range(5)] == [
+		7, 8, 9, 10, 10]
+	status = store.status("42", is_member=True)
+	assert status.bonus == 4
+	assert status.limit == 10
+	assert status.remaining == 10
+	# 同一份当天记录按非会员看（会员到期 / 扣减后上限立即回落）
+	assert store.status("42").limit == 5
+
+
+def test_member_consume_uses_member_limit_and_falls_back(tmp_path) -> None:
+	store = DownloadQuotaStore(
+		path=tmp_path / "download_quotas.json",
+		daily_limit=1, share_bonus=1, max_limit=5,
+		member_bonus=5, member_max_limit=10)
+	for _ in range(6):
+		assert store.consume("42", is_member=True) is True
+	assert store.consume("42", is_member=True) is False
+	assert store.status("42", is_member=True).used == 6
+
+	# 会员失效后按非会员规则：未分享时上限只有基础 1，已用 6 已超限
+	assert store.consume("42", is_member=False) is False
+	assert store.status("42").limit == 1
+	assert store.status("42").remaining == 0
+	assert store.remaining("42") == 0
+
+
+def test_zero_member_cap_falls_back_to_non_member_limit(tmp_path) -> None:
+	"""``member_max_limit=0`` 视为关闭会员档位，按非会员规则算。"""
+	store = DownloadQuotaStore(
+		path=tmp_path / "download_quotas.json",
+		daily_limit=1, share_bonus=1, max_limit=5,
+		member_bonus=5, member_max_limit=0)
+	assert store.limit_for(0, is_member=True) == 1
+	assert store.add_share_bonus("42", is_member=True) == 2
+	assert store.status("42", is_member=True).limit == 2
 
 
 def test_default_day_is_utc_plus_8(monkeypatch, tmp_path) -> None:

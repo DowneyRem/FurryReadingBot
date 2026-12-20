@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 
@@ -24,7 +25,9 @@ from services import (
 )
 from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
+from storage.members import MemberStore
 from sources.base import Author, Novel, Series
+from utils.time import utc_now
 
 
 NOVEL_LINK = "https://linpx.ink/pixiv/novel/18012577"
@@ -167,6 +170,7 @@ def make_service(
 	fetch_calls: list | None = None,
 	source: bool = True,
 	quotas: DownloadQuotaStore | None = None,
+	members: MemberStore | None = None,
 ):
 	cache = FileCacheStore(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
@@ -174,6 +178,8 @@ def make_service(
 		quotas = DownloadQuotaStore(
 			path=tmp_path / "download_quotas.json",
 			daily_limit=2, share_bonus=1, max_limit=5)
+	if members is None:
+		members = MemberStore(path=tmp_path / "members.json")
 	if item is None:
 		item = FakeItem(series_id="7" if kind == "novel" else "")
 		if kind == "series":
@@ -207,6 +213,7 @@ def make_service(
 		resolve_source_fn=(lambda link: FakeSource(kind)) if source else (lambda link: None),
 		list_manager=list_manager or FakeListManager(furry={"42"}),
 		quotas=quotas,
+		members=members,
 	)
 	return service, cache
 
@@ -872,3 +879,68 @@ def test_public_share_bonus_increases_author_quota(
 	with pytest.raises(DownloadQuotaExceededError) as exc_info:
 		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
 	assert exc_info.value.limit == 3
+
+
+def test_member_author_download_has_higher_limit(
+		monkeypatch, tmp_path) -> None:
+	"""会员：基础 1 + 会员加成 5 = 6 次；第 7 次被拒并给出会员文案字段。"""
+	quotas = DownloadQuotaStore(
+		path=tmp_path / "download_quotas.json",
+		daily_limit=1, share_bonus=1, max_limit=5,
+		member_bonus=5, member_max_limit=10)
+	service, _ = make_service(
+		tmp_path, kind="author", item=make_author(), quotas=quotas)
+	patch_cleanup(monkeypatch, service)
+	service.members.set_expires_at(
+		123, utc_now() + timedelta(days=30), plan_months=3)
+	uploads: list[DownloadArtifact] = []
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		uploads.append(artifact)
+		return "ZIP_FILE_ID"
+
+	for _ in range(6):
+		outcome = run(service.deliver(
+			"dan", AUTHOR_LINK, upload=upload, user_id=123))
+		assert outcome.artifact is not None
+	with pytest.raises(DownloadQuotaExceededError) as exc_info:
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
+
+	error = exc_info.value
+	assert error.used == 6
+	assert error.limit == 6
+	assert error.is_member is True
+	assert error.base_limit == 1
+	assert error.member_bonus == 5
+	assert error.member_max_limit == 10
+	assert "会员每天 6 次" in str(error)
+	assert len(uploads) == 6
+	assert service.quotas.status(123, is_member=True).remaining == 0
+
+
+def test_expired_member_author_download_uses_non_member_limit(
+		monkeypatch, tmp_path) -> None:
+	"""会员到期后（只剩过期记录）按非会员额度：每天 1 次，第 2 次即被拒。"""
+	quotas = DownloadQuotaStore(
+		path=tmp_path / "download_quotas.json",
+		daily_limit=1, share_bonus=1, max_limit=5,
+		member_bonus=5, member_max_limit=10)
+	service, _ = make_service(
+		tmp_path, kind="author", item=make_author(), quotas=quotas)
+	patch_cleanup(monkeypatch, service)
+	service.members.set_expires_at(
+		123, utc_now() - timedelta(days=1), plan_months=1)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	assert run(service.deliver(
+		"dan", AUTHOR_LINK, upload=upload, user_id=123)).artifact is not None
+	with pytest.raises(DownloadQuotaExceededError) as exc_info:
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
+
+	error = exc_info.value
+	assert error.is_member is False
+	assert error.limit == 1
+	assert "开通会员每天最多 10 次" in str(error)
+	assert service.quotas.status(123).limit == 1
