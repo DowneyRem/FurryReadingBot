@@ -288,7 +288,7 @@ async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		await message.reply_text(GRANT_USAGE)
 		return
 
-	result = MembershipService().grant(user_id, months)
+	result = MembershipService().grant(user_id, months, by=user.id)
 	if result.status == GRANT_NO_MEMBERSHIP:
 		await message.reply_text(
 			GRANT_NO_MEMBERSHIP_TEXT.format(user_id=user_id))
