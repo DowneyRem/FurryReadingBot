@@ -22,6 +22,11 @@ from services.apply_service import (
 	ApplyService,
 	ApplySubmission,
 )
+from services.auto_share_service import (
+	AutoShareOutcome,
+	AutoShareService,
+	AutoShareTask,
+)
 from services.blacklist_service import (
 	BlacklistDecision,
 	BlacklistRequest,
@@ -137,6 +142,10 @@ __all__ = [
 	"ApplyInvalidLinkError",
 	"ApplyService",
 	"ApplySubmission",
+
+	"AutoShareOutcome",
+	"AutoShareService",
+	"AutoShareTask",
 
 	"BlacklistDecision",
 	"BlacklistRequest",
