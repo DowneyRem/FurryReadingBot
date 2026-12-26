@@ -18,8 +18,9 @@ import services.share_service as share_service_module
 from handlers.callbacks import share as share_handler
 from handlers.telegram import SentDocument
 from policy.author import AuthorPolicy
-from services.share_service import ShareResult, ShareService
+from services import AutoShareService, ShareResult, ShareService
 from services.webdav_service import WebDAVResult
+from storage.auto_share import AutoShareStore
 from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
 from storage.members import MemberStore
@@ -65,8 +66,19 @@ class FurryLists:
 		return True
 
 
+def patch_auto_shares(monkeypatch, tmp_path) -> AutoShareStore:
+	"""自动私密分享待办换成 tmp_path 上的存储：用例不碰真实 data/。"""
+	store = AutoShareStore(
+		path=tmp_path / "auto_shares.json", timeout_seconds=1800)
+	monkeypatch.setattr(
+		share_handler, "AutoShareService",
+		lambda: AutoShareService(store=store))
+	return store
+
+
 def patch_handler(monkeypatch, tmp_path, *, link=""):
 	"""把 service / 上传 / 回复都换成可观测的替身。"""
+	patch_auto_shares(monkeypatch, tmp_path)
 	cache = FileCacheStore(
 		path=tmp_path / "files_cache.json", default_ttl_days=1)
 	if link:
@@ -466,6 +478,7 @@ def test_archive_official_falls_back_to_get_file(monkeypatch, tmp_path) -> None:
 
 
 def test_share_reject_schedules_delete_local(monkeypatch, tmp_path) -> None:
+	patch_auto_shares(monkeypatch, tmp_path)
 	calls: list[dict] = []
 	monkeypatch.setattr(
 		share_handler, "schedule_delete_cached",
@@ -481,8 +494,10 @@ def test_share_reject_schedules_delete_local(monkeypatch, tmp_path) -> None:
 	}]
 
 
-def test_share_cooldown_does_not_archive(monkeypatch) -> None:
+def test_share_cooldown_does_not_archive(monkeypatch, tmp_path) -> None:
 	"""撞冷却只提示，不再补归档。"""
+	patch_auto_shares(monkeypatch, tmp_path)
+
 	class FakeShareService:
 		async def share(self, request, *, upload):
 			return ShareResult(
@@ -503,8 +518,10 @@ def test_share_cooldown_does_not_archive(monkeypatch) -> None:
 	assert "刚刚已经分享过" in replies[0]
 
 
-def test_share_forbidden_deletes_local(monkeypatch) -> None:
+def test_share_forbidden_deletes_local(monkeypatch, tmp_path) -> None:
 	"""作者被禁止：删本地，不上传网盘。"""
+	patch_auto_shares(monkeypatch, tmp_path)
+
 	class FakeShareService:
 		async def share(self, request, *, upload):
 			return ShareResult(
