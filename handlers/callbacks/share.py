@@ -26,10 +26,11 @@ from pathlib import Path
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from config import AUTO_PRIVATE_SHARE_MINUTES
+from config import AUTO_PRIVATE_SHARE_MINUTES, AUTO_SHARE_NOTICE_DELETE_SECONDS
 from handlers.callbacks.review import close_transit_message, ensure_transit_admin
 from handlers.callbacks.texts import forbidden_text
 from handlers.telegram import reply, upload_file
+from handlers.telegram.reply import delete_later
 from infra.files import remove_file, safe_filename
 from keyboards import check_furry_keyboard, import_to_legado_keyboard
 from services import (
@@ -503,16 +504,26 @@ def auto_shared_text(result: ShareResult) -> str:
 
 async def _notify_auto_shared(
 		context, task: AutoShareTask, result: ShareResult) -> None:
-	"""私聊告诉下载者作品已被自动私密分享；发送失败只记日志。"""
+	"""私聊告诉下载者作品已被自动私密分享；发送失败只记日志。
+
+	提示发出后按 `AUTO_SHARE_NOTICE_DELETE_SECONDS` 自动删除（不留长期占着会话）；
+	删除调度失败也只记日志，不影响已经完成的分享。
+	"""
 	user_id = str(task.user_id or "")
 	if not user_id.isdigit():
 		return
 	try:
-		await context.bot.send_message(
+		message = await context.bot.send_message(
 			chat_id=int(user_id), text=auto_shared_text(result))
 	except Exception:
 		logger.warning(
 			"通知用户自动私密分享失败 user=%s", user_id, exc_info=True)
+		return
+	try:
+		delete_later(context, message, AUTO_SHARE_NOTICE_DELETE_SECONDS)
+	except Exception:
+		logger.warning(
+			"调度自动私密分享提示过期删除失败 user=%s", user_id, exc_info=True)
 
 
 async def auto_private_share(
