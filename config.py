@@ -57,6 +57,11 @@ FILE_CACHE_TTL_DAYS = 3
 LOCAL_FILE_KEEP_SECONDS = int(FILE_CACHE_TTL_DAYS * 24 * 3600)
 # ③ 分享：同一部作品在该时间（天）内不会重复发送到频道
 SHARE_COOLDOWN_DAYS = 3
+# 自动私密分享：下载后该时间（分钟）内用户没做任何分享选择（公开 / 私密 / 拒绝），
+# 到期自动按「私密分享」发到频道（署名匿名、不加「下载作者」次数）；
+# 用户点过任一分享按钮就取消待办
+AUTO_PRIVATE_SHARE_MINUTES = 30
+AUTO_PRIVATE_SHARE_SECONDS = AUTO_PRIVATE_SHARE_MINUTES * 60
 # ④ 分享记录：频道消息保留多久；下架核验通过后按记录回溯删除
 SHARE_RECORD_TTL_DAYS = 365 * 2
 # ⑤ 下架申请：点「申请下架」后必须在该时间（分钟）内提交后台截图，过期作废
