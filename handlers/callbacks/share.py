@@ -2,6 +2,8 @@
 
 用户侧：snp / sna / snn（公开 / 私密 / 拒绝分享）。
 中转频道：cfy（按分享目标规则放行到正式频道）/ cfn（不通过，结掉卡片）。
+超时：下载后 `AUTO_PRIVATE_SHARE_MINUTES` 内没有任何分享选择 → 到期自动按私密分享发送
+（`schedule_auto_share` / `auto_private_share` / `resume_auto_shares`）；点任一分享按钮即取消。
 
 WebDAV：无临时区。仅在以下时机上传长期区（root/小说/年/月）：
   1. 用户公开 / 匿名分享且进入正式频道；
@@ -16,18 +18,28 @@ WebDAV：无临时区。仅在以下时机上传长期区（root/小说/年/月�
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from handlers.callbacks.download import forbidden_text
+from config import AUTO_PRIVATE_SHARE_MINUTES
 from handlers.callbacks.review import close_transit_message, ensure_transit_admin
+from handlers.callbacks.texts import forbidden_text
 from handlers.telegram import reply, upload_file
 from infra.files import remove_file, safe_filename
 from keyboards import check_furry_keyboard, import_to_legado_keyboard
-from services import ShareRequest, ShareResult, ShareService, WebDAVService
+from services import (
+	AutoShareService,
+	AutoShareTask,
+	ShareRequest,
+	ShareResult,
+	ShareService,
+	WebDAVService,
+)
 from services.share_service import official_caption
 from utils.time import format_remaining
 
@@ -47,7 +59,7 @@ async def _upload_archive(service: WebDAVService, path: Path) -> str:
 
 
 async def archive_official(
-	update: Update,
+	update: Update | None,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
 	file_id: str,
@@ -57,7 +69,8 @@ async def archive_official(
 ) -> None:
 	"""上传长期区：优先本地源文件，否则 get_file(file_id)。
 
-	失败不影响已经完成的频道分享，只记日志并可选提示用户。
+	失败不影响已经完成的频道分享，只记日志并可选提示用户
+	（自动私密分享没有 Update，`update` 为 None 时只记日志）。
 	"""
 	service = WebDAVService()
 	if not service.enabled:
@@ -89,12 +102,13 @@ async def archive_official(
 	except Exception as error:
 		logger.warning(
 			"WebDAV 归档失败 %s：%s", file_id, error, exc_info=True)
-		try:
-			await reply(
-				update, context,
-				f"⚠️ 已分享，但 WebDAV 归档失败：{error}", delete_after=10)
-		except Exception:
-			logger.warning("提示 WebDAV 归档失败时出错", exc_info=True)
+		if update is not None:
+			try:
+				await reply(
+					update, context,
+					f"⚠️ 已分享，但 WebDAV 归档失败：{error}", delete_after=10)
+			except Exception:
+				logger.warning("提示 WebDAV 归档失败时出错", exc_info=True)
 	finally:
 		if target is not None:
 			await remove_file(target)
@@ -123,7 +137,7 @@ def schedule_delete_local(
 
 
 def schedule_archive_then_delete(
-	update: Update,
+	update: Update | None,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
 	cache_key: str,
@@ -157,7 +171,7 @@ def schedule_delete_cached(
 
 
 async def send_share_document(
-	update: Update,
+	update: Update | None,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
 	chat_id: str,
@@ -167,7 +181,10 @@ async def send_share_document(
 	caption: str,
 	reply_markup,
 ) -> tuple[int, str]:
-	"""向一个目标上传分享文件，返回 (message_id, file_id)。"""
+	"""向一个目标上传分享文件，返回 (message_id, file_id)。
+
+	显式传了 chat_id（频道 / 群组）时 `update` 可以是 None（超时自动私密分享没有 Update）。
+	"""
 	local = local_path or None
 	if local and not Path(local).is_file():
 		local = None
@@ -216,32 +233,13 @@ def shared_text(result: ShareResult, *, public: bool) -> str:
 	return text
 
 
-async def share(
-		update: Update, context: ContextTypes.DEFAULT_TYPE,
-		*, data: str, public: bool) -> ShareResult | None:
-	"""把缓存中的文件分享到目标频道：成功返回结果，失败返回 None。"""
-	parsed = parse_share_data(data)
-	if parsed is None:
-		await reply(update, context, "分享参数不完整")
-		return None
+def share_uploader(update: Update | None, context: ContextTypes.DEFAULT_TYPE):
+	"""生成「把分享产物发到一个频道」的上传适配器（手动 / 超时自动私密分享共用）。
 
-	kind, item_id, file_type = parsed
-	query = update.callback_query
-	user = query.from_user if query else None
-	request = ShareRequest(
-		kind=kind,
-		item_id=item_id,
-		file_type=file_type,
-		public=public,
-		user_id=user.id if user else None,
-		user_name=display_name(user),
-	)
+	中转挂核验键盘，正式频道挂开源阅读键盘；优先 file_id，没有则用本地源文件。
+	"""
 
 	async def send(artifact, chat_id: str) -> tuple[int, str]:
-		"""发到一个频道：优先 file_id；没有则用本地源文件。
-
-		中转挂核验键盘，正式频道挂开源阅读键盘。
-		"""
 		markup = (
 			check_furry_keyboard(artifact.link)
 			if artifact.transit
@@ -257,7 +255,34 @@ async def share(
 			reply_markup=markup,
 		)
 
-	result = await ShareService().share(request, upload=send)
+	return send
+
+
+async def share(
+		update: Update, context: ContextTypes.DEFAULT_TYPE,
+		*, data: str, public: bool) -> ShareResult | None:
+	"""把缓存中的文件分享到目标频道：成功返回结果，失败返回 None。"""
+	parsed = parse_share_data(data)
+	if parsed is None:
+		await reply(update, context, "分享参数不完整")
+		return None
+
+	kind, item_id, file_type = parsed
+	# 用户已经做了分享选择：撤掉「超时自动私密分享」的待办（不论这次成功与否）
+	AutoShareService().cancel(kind, item_id, file_type)
+	query = update.callback_query
+	user = query.from_user if query else None
+	request = ShareRequest(
+		kind=kind,
+		item_id=item_id,
+		file_type=file_type,
+		public=public,
+		user_id=user.id if user else None,
+		user_name=display_name(user),
+	)
+
+	result = await ShareService().share(
+		request, upload=share_uploader(update, context))
 	if result.status == "inflight":
 		await reply(update, context, "该作品正在分享中，请稍候再试")
 		return None
@@ -332,6 +357,8 @@ async def share_reject(
 	if parsed is None:
 		return
 	kind, item_id, file_type = parsed
+	# 用户拒绝分享：撤掉「超时自动私密分享」的待办，再删本地
+	AutoShareService().cancel(kind, item_id, file_type)
 	# 拒绝分享：立刻删本地，不上传网盘
 	schedule_delete_cached(
 		context, kind=kind, item_id=item_id, file_type=file_type)
@@ -448,3 +475,134 @@ async def share_transit_reject(
 		update, context,
 		transit_receipt(
 			approved=False, link=link, user=update.effective_user))
+
+
+# ----- 超时自动私密分享 -----
+@dataclass
+class _AutoShareContext:
+	"""自动私密分享没有 Update：只带 bot 与 application 的最小上下文。"""
+
+	bot: object
+	application: object
+
+
+def auto_shared_text(result: ShareResult) -> str:
+	"""自动私密分享后给下载者的私聊提示：说明是超时自动发、不加下载作者次数。"""
+	reason = f"下载后超过 {AUTO_PRIVATE_SHARE_MINUTES} 分钟没有选择分享方式"
+	if result.transit:
+		text = (
+			f"⏰ {reason}，作品已自动转入中转频道 {format_channels(result.channels)} 等待核验")
+	else:
+		text = f"⏰ {reason}，作品已自动私密分享至 {format_channels(result.channels)}"
+	if result.failed_channels:
+		text += f"\n{format_channels(result.failed_channels)} 发送失败"
+	if result.group_failed:
+		text += "\n群组发送失败"
+	return text
+
+
+async def _notify_auto_shared(
+		context, task: AutoShareTask, result: ShareResult) -> None:
+	"""私聊告诉下载者作品已被自动私密分享；发送失败只记日志。"""
+	user_id = str(task.user_id or "")
+	if not user_id.isdigit():
+		return
+	try:
+		await context.bot.send_message(
+			chat_id=int(user_id), text=auto_shared_text(result))
+	except Exception:
+		logger.warning(
+			"通知用户自动私密分享失败 user=%s", user_id, exc_info=True)
+
+
+async def auto_private_share(
+		context: ContextTypes.DEFAULT_TYPE, *, cache_key: str) -> ShareResult | None:
+	"""到期自动私密分享：取走待办 → 按私密分享发送 → 归档 / 删本地 / 通知下载者。
+
+	待办已被取消（用户点了任一分享按钮）或还没到点返回 None，不发送。
+	"""
+	outcome = await AutoShareService(share=ShareService()).run(
+		cache_key, upload=share_uploader(None, context))
+	task, result = outcome.task, outcome.result
+	if task is None or result is None:
+		return None
+	if result.status != "shared":
+		logger.info("自动私密分享未发送 %s：%s", cache_key, result.status)
+		if result.status == "forbidden":
+			# 与手动分享一致：作者已被禁止时不留本地源文件
+			schedule_delete_cached(
+				context, kind=task.kind, item_id=task.item_id, file_type=task.file_type)
+		return result
+
+	artifact = result.artifact
+	if artifact is not None and not result.transit and artifact.file_type == "txt":
+		# 正式频道：与手动分享一致，先归档长期区再删本地
+		schedule_archive_then_delete(
+			None, context,
+			cache_key=artifact.cache_key,
+			file_id=artifact.file_id or "",
+			filename=artifact.filename or "",
+			item_id=artifact.item_id,
+			local_path=artifact.local_path or "",
+		)
+	# 中转：不归档、不删本地（等 cfy / cfn 或缓存 TTL）
+	await _notify_auto_shared(context, task, result)
+	return result
+
+
+def _auto_share_context(
+		context: ContextTypes.DEFAULT_TYPE) -> _AutoShareContext | None:
+	"""从回调上下文取出「bot + application」；没有 Application 时返回 None。"""
+	application = getattr(context, "application", None)
+	if application is None:
+		return None
+	return _AutoShareContext(bot=context.bot, application=application)
+
+
+async def _auto_share_after(context, task: AutoShareTask) -> None:
+	"""等到点再执行自动私密分享；整段异常只记日志，不影响其他待办。"""
+	try:
+		if task.delay_seconds > 0:
+			await asyncio.sleep(task.delay_seconds)
+		await auto_private_share(context, cache_key=task.cache_key)
+	except Exception:
+		logger.exception("自动私密分享失败 %s", task.cache_key)
+
+
+def schedule_auto_share(
+		context: ContextTypes.DEFAULT_TYPE,
+		*,
+		kind: str,
+		item_id: str,
+		file_type: str = "txt",
+		user_id: int | str | None = None,
+		user_name: str = "") -> AutoShareTask | None:
+	"""下载成功：登记「超时自动私密分享」待办并挂后台任务。
+
+	只有 txt 有分享按钮（zip / 作者整包不进待办）；没有 Application
+	（测试替身 / 无事件循环）时既不登记也不调度：没有任务能把它执行掉。
+	"""
+	shim = _auto_share_context(context)
+	if shim is None or file_type != "txt":
+		return None
+	task = AutoShareService().schedule(
+		kind, item_id, file_type, user_id=user_id, user_name=user_name)
+	if not task.cache_key:
+		return None
+	_spawn(shim, _auto_share_after(shim, task))
+	logger.info(
+		"已登记自动私密分享 %s：%.0f 秒后未选择分享方式就按私密分享发送",
+		task.cache_key, task.delay_seconds)
+	return task
+
+
+def resume_auto_shares(application) -> int:
+	"""启动时把没执行的待办重新挂上任务（进程重启不丢）；到点的立即执行。"""
+	shim = _AutoShareContext(
+		bot=getattr(application, "bot", None), application=application)
+	pending = AutoShareService().pending()
+	for task in pending:
+		_spawn(shim, _auto_share_after(shim, task))
+	if pending:
+		logger.info("恢复 %s 条自动私密分享待办", len(pending))
+	return len(pending)

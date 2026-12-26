@@ -9,6 +9,8 @@ from telegram import Update, User
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
+from handlers.callbacks.share import display_name, schedule_auto_share
+from handlers.callbacks.texts import forbidden_text
 from handlers.telegram import log_to_test_channel, reply, upload_file
 from handlers.telegram.reply import delete_later
 from keyboards import down_series_keyboard, share_novel_keyboard
@@ -36,12 +38,6 @@ async def choose_series_format(
 		await query.edit_message_text(text, reply_markup=markup)
 	else:
 		await reply(update, context, text, reply_markup=markup, delete_after=0)
-
-
-def forbidden_text(status: str, author_name: str) -> str:
-	if status == "blacklisted":
-		return f"作者 {author_name} 已禁止通过本 Bot 下载与分享"
-	return f"作者 {author_name} 不在兽人作者名单中，暂不能下载与分享"
 
 
 def quota_text(error: DownloadQuotaExceededError) -> str:
@@ -151,6 +147,18 @@ async def download(
 		await choose_series_format(
 			update, context, link=outcome.format_choice_link)
 		return
+
+	# 文件已经发给用户：登记「超时自动私密分享」，到期前点任一分享按钮就会取消待办
+	artifact = outcome.artifact
+	if artifact is not None:
+		schedule_auto_share(
+			context,
+			kind=artifact.kind,
+			item_id=artifact.item_id,
+			file_type=artifact.file_type,
+			user_id=user.id if user is not None else None,
+			user_name=display_name(user),
+		)
 
 	if query and query.message:
 		await query.edit_message_text("还请去源网站，给作者一个收藏/评论，以表支持")

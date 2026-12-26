@@ -18,7 +18,7 @@ class SentDocument:
 
 
 async def upload_file(
-	update: Update,
+	update: Update | None,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
 	path: str | Path | None = None,
@@ -31,10 +31,11 @@ async def upload_file(
 ) -> SentDocument:
 	"""优先用 file_id 发送，否则上传本地文件；失败直接抛出。
 
-	chat_id 为空时发到当前会话。
+	chat_id 为空时发到当前会话（此时 `update` 不能为空）；显式传 chat_id
+	（频道 / 群组分享、自动私密分享）时 `update` 可以是 None。
 	"""
 	if chat_id is None:
-		effective = update.effective_chat
+		effective = getattr(update, "effective_chat", None)
 		if effective is None:
 			raise ValueError("无法确定发送目标，请显式传入 chat_id")
 		chat_id = effective.id
