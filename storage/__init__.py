@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from storage.activation_codes import ActivationCodeStore, get_activation_codes
+from storage.auto_share import AutoShareStore, get_auto_shares
 from storage.author_list import ListManager, get_lists
 from storage.bot_users import BotUserStore, get_bot_users
 from storage.black_request import (
@@ -28,6 +29,7 @@ from storage.transit_members import TransitMemberStore, get_transit_members
 
 __all__ = [
 	"ActivationCodeStore",
+	"AutoShareStore",
 	"BotUserStore",
 	"BlackRequestStore",
 	"FetchCacheStore",
@@ -37,6 +39,7 @@ __all__ = [
 	"TransitMemberStore",
 	"UnknownTagStore",
 	"get_activation_codes",
+	"get_auto_shares",
 	"get_black_requests",
 	"get_bot_users",
 	"get_fetch_cache",
