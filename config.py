@@ -62,6 +62,8 @@ SHARE_COOLDOWN_DAYS = 3
 # 用户点过任一分享按钮就取消待办
 AUTO_PRIVATE_SHARE_MINUTES = 30
 AUTO_PRIVATE_SHARE_SECONDS = AUTO_PRIVATE_SHARE_MINUTES * 60
+# 自动私密分享成功后给下载者的私聊提示：发送后多少秒自动删除（不留长期占着会话）
+AUTO_SHARE_NOTICE_DELETE_SECONDS = 5 * 60
 # ④ 分享记录：频道消息保留多久；下架核验通过后按记录回溯删除
 SHARE_RECORD_TTL_DAYS = 365 * 2
 # ⑤ 下架申请：点「申请下架」后必须在该时间（分钟）内提交后台截图，过期作废
