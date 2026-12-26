@@ -249,12 +249,26 @@ def test_run_skips_before_deadline(tmp_path) -> None:
 # ----- handler：登记任务、到期发送、归档与通知、重启恢复 -----
 
 
+class FakeMessage:
+	"""发出去的消息替身：用来断言它被交给延时删除。"""
+
+	def __init__(self, payload: dict) -> None:
+		self.payload = payload
+
+
 class FakeBot:
 	def __init__(self) -> None:
 		self.messages: list[dict] = []
+		self.sent: list[FakeMessage] = []
+		self.fail = False
 
-	async def send_message(self, **kwargs) -> None:
+	async def send_message(self, **kwargs) -> FakeMessage:
+		if self.fail:
+			raise RuntimeError("Telegram 挂了")
 		self.messages.append(kwargs)
+		message = FakeMessage(kwargs)
+		self.sent.append(message)
+		return message
 
 
 class FakeApplication:
@@ -362,6 +376,10 @@ def test_auto_private_share_uploads_archives_and_notifies(
 		monkeypatch, tmp_path) -> None:
 	_share, quotas, _records, store, uploads, archives, _deletes = patch_handler(
 		monkeypatch, tmp_path)
+	deleted: list[tuple] = []
+	monkeypatch.setattr(
+		share_handler, "delete_later",
+		lambda context, message, delay: deleted.append((message, delay)))
 	store.schedule(
 		"novel", "1", "txt", user_id=42, user_name="Alice", timeout_seconds=0)
 	context = FakeContext()
@@ -376,11 +394,33 @@ def test_auto_private_share_uploads_archives_and_notifies(
 	assert [item["cache_key"] for item in archives] == ["novel:1:txt"]
 	# 私密分享不加「下载作者」次数
 	assert quotas.status(42).bonus == 0
-	# 私聊告知下载者：超时自动发、不算下载作者次数
+	# 私聊告知下载者：超时自动私密分享
 	notice = context.bot.messages[0]
 	assert notice["chat_id"] == 42
 	assert "自动私密分享至 channel" in notice["text"]
-	assert "不增加「下载作者」次数" in notice["text"]
+	# 提示发送后 5 分钟（300 秒）自动删除：延迟删除的就是发出去的那条
+	assert deleted == [(context.bot.sent[0], 300)]
+
+
+def test_auto_notice_failure_is_logged_only(monkeypatch, tmp_path) -> None:
+	"""提示发不出去（拉黑 / 没启动过 Bot）：只记日志，不调度删除，分享结果照旧。"""
+	_share, _quotas, _records, store, uploads, _archives, _deletes = patch_handler(
+		monkeypatch, tmp_path)
+	store.schedule("novel", "1", "txt", user_id=42, timeout_seconds=0)
+	context = FakeContext()
+	context.bot.fail = True
+	deleted: list[tuple] = []
+	monkeypatch.setattr(
+		share_handler, "delete_later",
+		lambda context, message, delay: deleted.append((message, delay)))
+
+	result = run(share_handler.auto_private_share(
+		context, cache_key="novel:1:txt"))
+
+	assert result is not None and result.status == "shared"
+	assert [item["chat_id"] for item in uploads] == ["channel"]
+	assert deleted == []
+	assert context.bot.messages == []
 
 
 def test_auto_private_share_transit_keeps_local(monkeypatch, tmp_path) -> None:
@@ -398,7 +438,6 @@ def test_auto_private_share_transit_keeps_local(monkeypatch, tmp_path) -> None:
 	assert archives == [] and deletes == []
 	notice = context.bot.messages[0]["text"]
 	assert "自动转入中转频道 @transit" in notice
-	assert "不增加「下载作者」次数" in notice
 
 
 def test_auto_private_share_forbidden_deletes_local(monkeypatch, tmp_path) -> None:
@@ -499,14 +538,15 @@ def test_resume_auto_shares_respawns_pending(monkeypatch, tmp_path) -> None:
 	assert len(application.coros) == 2
 
 
-def test_auto_shared_text_mentions_timeout_and_no_bonus() -> None:
+def test_auto_shared_text_mentions_timeout_and_result() -> None:
+	"""提示只说「超时 + 已自动私密分享到哪」：不再附带「不加下载作者次数」说明。"""
 	text = share_handler.auto_shared_text(
 		ShareResult("shared", channels=("channel",), group_failed=True))
 
 	assert "没有选择分享方式" in text
 	assert "自动私密分享至 channel" in text
-	assert "不增加「下载作者」次数" in text
 	assert "群组发送失败" in text
+	assert "下载作者" not in text
 
 
 if __name__ == "__main__":
