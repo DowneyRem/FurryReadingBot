@@ -18,6 +18,7 @@ from telegram.ext import (
 )
 
 from handlers import *
+from handlers.callbacks.share import resume_auto_shares
 from handlers.telegram import check_transit_rights, error_handler, setup_bot_commands
 from config import *
 from infra.http import close_http
@@ -60,9 +61,10 @@ def setup_logging() -> None:
 
 
 async def post_init(application: Application) -> None:
-	"""启动时分别设置普通用户 / 群聊 / 管理员专属命令菜单 + 检查中转频道权限。"""
+	"""启动时设置普通用户 / 群聊 / 管理员专属命令菜单 + 检查中转频道权限 + 恢复自动私密分享待办。"""
 	await setup_bot_commands(application.bot)
 	await check_transit_rights(application)
+	resume_auto_shares(application)
 
 
 async def post_shutdown(application: Application) -> None:
