@@ -22,6 +22,7 @@ from services import (
 	DownloadInvalidLinkError,
 	DownloadUnsupportedActionError,
 	DownloadUnsupportedLinkError,
+	get_author_pack_limiter,
 )
 from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
@@ -944,3 +945,68 @@ def test_expired_member_author_download_uses_non_member_limit(
 	assert error.limit == 1
 	assert "开通会员每天最多 10 次" in str(error)
 	assert service.quotas.status(123).limit == 1
+
+
+def test_has_cached_author_pack_reads_local_zip(tmp_path) -> None:
+	"""作者整包缓存只看 author:id:zip，不发网络请求。"""
+	service, cache = make_service(tmp_path, kind="author", item=make_author())
+
+	assert service.has_cached_author_pack(AUTHOR_LINK) is False
+	cache.set("author:42:zip", "FILE_ID", file_name="a.zip")
+	assert service.has_cached_author_pack(AUTHOR_LINK) is True
+
+
+def test_reserved_quota_is_not_consumed_twice(monkeypatch, tmp_path) -> None:
+	"""调用方已经扣过配额时，deliver 不再扣第二次；失败仍归还这一次。"""
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+	service.reserve_author_quota(123)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	run(service.deliver(
+		"dan", AUTHOR_LINK, upload=upload, user_id=123, quota_reserved=True))
+	assert service.quotas.status(123).used == 1
+
+	async def fail(artifact: DownloadArtifact) -> str:
+		raise OSError("disk")
+
+	with pytest.raises(OSError):
+		run(service.deliver(
+			"dan", AUTHOR_LINK, upload=fail, user_id=123, quota_reserved=True))
+	assert service.quotas.status(123).used == 0
+
+
+def test_reserved_quota_is_refunded_when_task_is_cancelled(
+		monkeypatch, tmp_path) -> None:
+	"""后台任务被取消时归还已扣的作者配额。"""
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+	service.reserve_author_quota(123)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		await asyncio.sleep(30)
+		return "ZIP_FILE_ID"
+
+	async def scenario() -> None:
+		task = asyncio.create_task(service.deliver(
+			"dan", AUTHOR_LINK, upload=upload, user_id=123, quota_reserved=True))
+		await asyncio.sleep(0)
+		task.cancel()
+		with pytest.raises(asyncio.CancelledError):
+			await task
+
+	run(scenario())
+	assert service.quotas.status(123).used == 0
+
+
+def test_author_pack_limiter_rejects_when_full() -> None:
+	"""同时只允许 AUTHOR_PACK_CONCURRENCY 个作者整包。"""
+	limiter = get_author_pack_limiter()
+	limiter.reset()
+	assert limiter.try_acquire() is True
+	assert limiter.try_acquire() is False
+	limiter.release()
+	assert limiter.try_acquire() is True
+	limiter.reset()

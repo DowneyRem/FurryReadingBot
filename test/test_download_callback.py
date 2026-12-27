@@ -23,6 +23,7 @@ from services import (
 	DownloadOutcome,
 	DownloadQuotaExceededError,
 	DownloadService,
+	get_author_pack_limiter,
 )
 
 
@@ -69,9 +70,24 @@ class FakeBot:
 		self.messages.append(kwargs)
 
 
+class FakeApplication:
+	def __init__(self) -> None:
+		self.tasks: list[asyncio.Task] = []
+
+	def create_task(self, coro):
+		task = asyncio.get_running_loop().create_task(coro)
+		self.tasks.append(task)
+		return task
+
+
+class FakeChat:
+	id = 100
+
+
 class FakeContext:
-	def __init__(self, *, fail: bool = False) -> None:
+	def __init__(self, *, fail: bool = False, application=None) -> None:
 		self.bot = FakeBot(fail=fail)
+		self.application = application
 
 
 def patch_handler(monkeypatch, *, kind="novel", caption=CAPTION, fail_log=False):
@@ -259,6 +275,125 @@ def test_quota_exceeded_replies_member_rules(monkeypatch) -> None:
 	assert "会员每天基础 6 次" in replies[0]
 	assert "最多 10 次" in replies[0]
 	assert "开通会员" not in replies[0]
+
+
+def test_author_pack_cache_miss_returns_before_fetch(monkeypatch) -> None:
+	"""未命中缓存的作者整包：按钮处理先返回，抓取在后台任务里做。"""
+	get_author_pack_limiter().reset()
+	started = asyncio.Event()
+	release = asyncio.Event()
+	seen: dict = {}
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		seen["quota_reserved"] = quota_reserved
+		seen["user_id"] = user_id
+		started.set()
+		await release.wait()
+		artifact = DownloadArtifact(
+			kind="author", item_id="42", file_type="zip",
+			target_link=LINK, caption=CAPTION, cache_key="author:42:zip",
+			filename="a.zip",
+		)
+		await upload(artifact)
+		return DownloadOutcome(artifact=artifact)
+
+	async def fake_upload(update, context, **kwargs):
+		return SentDocument(file_id="FILE_ID", message_id=1)
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(DownloadService, "has_cached_author_pack", lambda self, link: False)
+	monkeypatch.setattr(DownloadService, "reserve_author_quota", lambda self, user_id: None)
+	monkeypatch.setattr(download_handler, "upload_file", fake_upload)
+	monkeypatch.setattr(log_channel, "TEST_CHANNEL", "")
+
+	application = FakeApplication()
+	context = FakeContext(application=application)
+	update = FakeUpdate()
+	update.effective_chat = FakeChat()
+
+	async def scenario() -> None:
+		await download_handler.download(update, context, data=f"dan;{LINK}")
+		assert started.is_set() is False
+		assert update.callback_query.edits == [download_handler.STARTED]
+		await started.wait()
+		release.set()
+		await asyncio.gather(*application.tasks)
+
+	run(scenario())
+	assert seen == {"quota_reserved": True, "user_id": FakeUser.id}
+	assert get_author_pack_limiter().running == 0
+
+
+def test_author_pack_cache_hit_stays_on_the_update(monkeypatch) -> None:
+	"""缓存命中的作者整包仍在当前更新里发完，不占后台名额。"""
+	get_author_pack_limiter().reset()
+	seen: list[bool] = []
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		seen.append(quota_reserved)
+		return DownloadOutcome()
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(DownloadService, "has_cached_author_pack", lambda self, link: True)
+
+	application = FakeApplication()
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(application=application), data=f"dan;{LINK}"))
+
+	assert seen == [False]
+	assert application.tasks == []
+	assert get_author_pack_limiter().running == 0
+
+
+def test_author_pack_busy_does_not_reserve_quota(monkeypatch) -> None:
+	"""已有打包在进行时直接拒绝，不扣配额，也不再启动任务。"""
+	limiter = get_author_pack_limiter()
+	limiter.reset()
+	assert limiter.try_acquire() is True
+	reserved: list = []
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs):
+		replies.append(text)
+
+	monkeypatch.setattr(download_handler, "reply", fake_reply)
+	monkeypatch.setattr(DownloadService, "has_cached_author_pack", lambda self, link: False)
+	monkeypatch.setattr(
+		DownloadService, "reserve_author_quota",
+		lambda self, user_id: reserved.append(user_id))
+
+	application = FakeApplication()
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(application=application), data=f"dan;{LINK}"))
+
+	assert reserved == []
+	assert application.tasks == []
+	assert replies == [download_handler.BUSY]
+	limiter.reset()
+
+
+def test_author_pack_failure_edits_the_notice(monkeypatch) -> None:
+	"""后台打包失败时，把「已开始」改成失败说明，并放开名额。"""
+	get_author_pack_limiter().reset()
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		raise OSError("disk full")
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(DownloadService, "has_cached_author_pack", lambda self, link: False)
+	monkeypatch.setattr(DownloadService, "reserve_author_quota", lambda self, user_id: None)
+
+	application = FakeApplication()
+	update = FakeUpdate()
+
+	async def scenario() -> None:
+		await download_handler.download(
+			update, FakeContext(application=application), data=f"dan;{LINK}")
+		await asyncio.gather(*application.tasks)
+
+	run(scenario())
+	assert update.callback_query.edits[-1] == "生成文件失败（磁盘或权限问题），请稍后重试。"
+	assert get_author_pack_limiter().running == 0
 
 
 if __name__ == "__main__":
