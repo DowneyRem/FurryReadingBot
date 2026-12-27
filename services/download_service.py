@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Literal
 
-from config import LOCAL_FILE_KEEP_SECONDS
+from config import AUTHOR_PACK_CONCURRENCY, LOCAL_FILE_KEEP_SECONDS
 from sources import (
 	fetch as sources_fetch,
 	resolve_link as sources_resolve_link,
@@ -177,6 +177,40 @@ UploadCallback = Callable[[DownloadArtifact], Awaitable[str]]
 # asyncio.Lock 绑定事件循环，所以按 loop 分组（测试里每个 asyncio.run 都是新 loop）。
 _locks: dict[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = {}
 _held: ContextVar[frozenset[str]] = ContextVar("download_held_locks", default=frozenset())
+
+
+class AuthorPackLimiter:
+	"""作者整包同时进行的个数。事件循环单线程，计数即可，不绑定某个循环。"""
+
+	def __init__(self) -> None:
+		self.running = 0
+
+	def try_acquire(self) -> bool:
+		"""占一个名额。已满返回 False，调用方不要开始打包。"""
+		limit = AUTHOR_PACK_CONCURRENCY
+		if limit < 1:
+			limit = 1
+		if self.running >= limit:
+			return False
+		self.running += 1
+		return True
+
+	def release(self) -> None:
+		"""归还一个名额。重复归还不把计数打成负数。"""
+		if self.running > 0:
+			self.running -= 1
+
+	def reset(self) -> None:
+		"""测试隔离用。"""
+		self.running = 0
+
+
+_author_pack_limiter = AuthorPackLimiter()
+
+
+def get_author_pack_limiter() -> AuthorPackLimiter:
+	"""进程内唯一的作者整包限流。"""
+	return _author_pack_limiter
 
 
 def _lock_for(link: str) -> asyncio.Lock:
@@ -468,6 +502,15 @@ class DownloadService:
 			tags=tuple(getattr(item, "tags", None) or ()),
 			score=score,
 		)
+
+
+	def has_cached_author_pack(self, link: str) -> bool:
+		"""作者整包是否已有可复用缓存。只查本地，不抓网络。"""
+		item_id = get_id(link)
+		if not item_id:
+			return False
+		cache_key = FileCacheStore.make_key("author", item_id, "zip")
+		return self.cache.get_valid(cache_key) is not None
 
 
 	def reserve_author_quota(self, user_id: str | int) -> None:

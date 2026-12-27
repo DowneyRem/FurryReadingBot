@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 
@@ -11,20 +12,26 @@ from telegram.ext import ContextTypes
 
 from handlers.callbacks.share import display_name, schedule_auto_share
 from handlers.callbacks.texts import forbidden_text
-from handlers.telegram import log_to_test_channel, reply, upload_file
+from handlers.telegram import log_to_test_channel, reply, report_unhandled_error, upload_file
 from handlers.telegram.reply import delete_later
 from keyboards import down_series_keyboard, share_novel_keyboard
 from services import (
 	DownloadArtifact,
 	DownloadForbiddenError,
+	DownloadOutcome,
 	DownloadQuotaExceededError,
 	DownloadService,
 	DownloadInvalidLinkError,
 	DownloadUnsupportedActionError,
+	get_author_pack_limiter,
 )
 
 
 logger = logging.getLogger(__name__)
+
+STARTED = "开始打包下载，请稍后……"
+BUSY = "该作者正在打包下载"
+SUPPORT = "还请去源网站，给作者一个收藏/评论，以表支持"
 
 
 async def choose_series_format(
@@ -82,6 +89,202 @@ def download_log_text(kind: str, user: User | None, caption: str) -> str:
 	return "\n".join([header, html.escape(caption)])
 
 
+def _chat_id(update: Update) -> int | str | None:
+	chat = getattr(update, "effective_chat", None)
+	return chat.id if chat is not None else None
+
+
+def _background_author_pack(
+	action: str,
+	user: User | None,
+	context: ContextTypes.DEFAULT_TYPE,
+	service: DownloadService,
+	link: str,
+) -> bool:
+	"""未命中缓存的作者整包放到后台。没有 Application 时仍在当前更新里做完。"""
+	if action != "dan" or user is None:
+		return False
+	if getattr(context, "application", None) is None:
+		return False
+	return not service.has_cached_author_pack(link)
+
+
+async def _tell(query, context, chat_id, text: str) -> None:
+	"""改原提示；改不了再发一条新消息。"""
+	if query is not None:
+		try:
+			await query.edit_message_text(text)
+			return
+		except Exception:
+			logger.warning("编辑下载提示失败", exc_info=True)
+	if chat_id is None:
+		return
+	try:
+		await context.bot.send_message(chat_id=chat_id, text=text)
+	except Exception:
+		logger.warning("发送下载提示失败", exc_info=True)
+
+
+def _error_text(error: Exception) -> str | None:
+	"""下载失败时给用户看的句子。未识别的异常返回 None，由调用方另报。"""
+	if isinstance(error, DownloadInvalidLinkError):
+		return "请发送一个有效的小说、系列或作者链接。"
+	if isinstance(error, DownloadUnsupportedActionError):
+		return "暂不支持该下载操作。"
+	if isinstance(error, FileNotFoundError):
+		return "抱歉，未找到生成的文件"
+	if isinstance(error, OSError):
+		# 落盘失败（磁盘满 / 无权限 / 路径被占）：不把 WinError / 服务器路径甩给用户
+		return "生成文件失败（磁盘或权限问题），请稍后重试。"
+	if isinstance(error, DownloadQuotaExceededError):
+		return quota_text(error)
+	if isinstance(error, DownloadForbiddenError):
+		return forbidden_text(error.access.status, error.access.author_name)
+	return None
+
+
+async def _send_artifact(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	artifact: DownloadArtifact,
+	*,
+	user: User | None,
+	chat_id: int | str | None,
+) -> str:
+	"""把产物发给用户，回传 file_id 供服务层写缓存。"""
+	sent = await upload_file(
+		update, context,
+		path=artifact.path,
+		file_id=artifact.file_id,
+		filename=artifact.filename,
+		chat_id=chat_id,
+		reply_markup=share_novel_keyboard(
+			artifact.kind, artifact.item_id, artifact.file_type),
+		caption=artifact.caption,
+	)
+	# 留档：文件已经发到用户手里，再把「动作 + 申请人 + caption」发进测试频道
+	# （log_to_test_channel 内部吞异常，日志发不出去不影响下载）
+	caption = (artifact.caption or "").strip()
+	if caption:
+		await log_to_test_channel(
+			context,
+			download_log_text(artifact.kind, user, caption),
+			parse_mode=ParseMode.HTML,
+		)
+	return sent.file_id
+
+
+async def _finish(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	query,
+	user: User | None,
+	outcome: DownloadOutcome,
+) -> None:
+	"""文件已经发出：登记自动私密分享，并把按钮消息改成支持作者的提示。"""
+	artifact = outcome.artifact
+	if artifact is not None:
+		schedule_auto_share(
+			context,
+			kind=artifact.kind,
+			item_id=artifact.item_id,
+			file_type=artifact.file_type,
+			user_id=user.id if user is not None else None,
+			user_name=display_name(user),
+		)
+	if query and query.message:
+		await query.edit_message_text(SUPPORT)
+		delete_later(context, query.message, 2)
+
+
+async def _enqueue_author_pack(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	service: DownloadService,
+	link: str,
+	user: User,
+) -> None:
+	"""占一个打包名额、扣配额，然后把抓取和上传交给后台任务。"""
+	query = update.callback_query
+	chat_id = _chat_id(update)
+	limiter = get_author_pack_limiter()
+	if not limiter.try_acquire():
+		await reply(update, context, BUSY)
+		return
+
+	try:
+		service.reserve_author_quota(user.id)
+	except DownloadQuotaExceededError as error:
+		limiter.release()
+		await reply(update, context, quota_text(error))
+		return
+	except Exception:
+		limiter.release()
+		raise
+
+	await _tell(query, context, chat_id, STARTED)
+	try:
+		context.application.create_task(_run_author_pack(
+			update, context, service=service, link=link,
+			user=user, chat_id=chat_id,
+		))
+	except Exception:
+		limiter.release()
+		service.refund_author_quota(user.id)
+		raise
+
+
+async def _run_author_pack(
+	update: Update,
+	context: ContextTypes.DEFAULT_TYPE,
+	*,
+	service: DownloadService,
+	link: str,
+	user: User,
+	chat_id: int | str | None,
+) -> None:
+	"""后台打包。名额在结束时归还；失败额度由 deliver 归还。
+
+	任务若在 ``deliver`` 还没开始时就被取消，这里补一次归还。
+	``deliver`` 自己失败时已经归还，不能再退一次。
+	"""
+	query = update.callback_query
+	limiter = get_author_pack_limiter()
+	entered = False
+
+	async def run() -> DownloadOutcome:
+		nonlocal entered
+		entered = True
+		return await service.deliver(
+			"dan", link,
+			upload=lambda artifact: _send_artifact(
+				update, context, artifact, user=user, chat_id=chat_id),
+			user_id=user.id,
+			quota_reserved=True,
+		)
+
+	try:
+		try:
+			outcome = await run()
+		finally:
+			limiter.release()
+	except asyncio.CancelledError:
+		if not entered:
+			service.refund_author_quota(user.id)
+		raise
+	except Exception as error:
+		text = _error_text(error)
+		if text is None:
+			logger.exception("作者打包失败 link=%s", link)
+			report_unhandled_error(update, context, error)
+			text = "生成文件失败，请稍后重试。"
+		await _tell(query, context, chat_id, text)
+		return
+
+	await _finish(update, context, query, user, outcome)
+
+
 async def download(
 	update: Update, context: ContextTypes.DEFAULT_TYPE,
 	*, data: str,) -> None:
@@ -95,52 +298,33 @@ async def download(
 		await reply(update, context, "暂不支持该下载操作。")
 		return
 
+	# 作者整包未命中缓存：先回复再返回，抓取不占用这条 update
+	if user is not None and _background_author_pack(
+			action, user, context, service, link):
+		await _enqueue_author_pack(
+			update, context, service=service, link=link, user=user)
+		return
+
 	if query:
 		await query.edit_message_text("正在获取文件，请稍候……")
 
+	chat_id = _chat_id(update)
+
 	async def send(artifact: DownloadArtifact) -> str:
-		"""把 service 的产物发给用户，回传 file_id 供服务层写缓存。"""
-		sent = await upload_file(
-			update, context,
-			path=artifact.path,
-			file_id=artifact.file_id,
-			filename=artifact.filename,
-			reply_markup=share_novel_keyboard(artifact.kind, artifact.item_id, artifact.file_type),
-			caption=artifact.caption,
-		)
-		# 留档：文件已经发到用户手里，再把「动作 + 申请人 + caption」发进测试频道
-		# （log_to_test_channel 内部吞异常，日志发不出去不影响下载）
-		caption = (artifact.caption or "").strip()
-		if caption:
-			await log_to_test_channel(
-				context,
-				download_log_text(artifact.kind, user, caption),
-				parse_mode=ParseMode.HTML,
-			)
-		return sent.file_id
+		return await _send_artifact(
+			update, context, artifact, user=user, chat_id=chat_id)
 
 	try:
 		# 下载阶段不上传 WebDAV：确认分享 / 中转放行后再归档长期区
-		# 下载作者（dan）按 TG 用户扣减每日配额
+		# 下载作者（dan）按 TG 用户扣减每日配额；缓存命中走这里，不进后台
 		outcome = await service.deliver(
 			action, link, upload=send,
 			user_id=user.id if user is not None else None)
-	except DownloadInvalidLinkError:
-		await reply(update, context, "请发送一个有效的小说、系列或作者链接。")
-		return
-	except DownloadUnsupportedActionError:
-		await reply(update, context, "暂不支持该下载操作。")
-		return
-	except OSError:
-		# 落盘失败（磁盘满 / 无权限 / 路径被占）：infra 已经带 traceback 记了日志，
-		# 这里只回一句中文，不把 WinError / 服务器路径甩给用户
-		await reply(update, context, "生成文件失败（磁盘或权限问题），请稍后重试。")
-		return
-	except DownloadQuotaExceededError as e:
-		await reply(update, context, quota_text(e))
-		return
-	except DownloadForbiddenError as e:
-		await reply(update, context, forbidden_text(e.access.status, e.access.author_name))
+	except Exception as error:
+		text = _error_text(error)
+		if text is None:
+			raise
+		await reply(update, context, text)
 		return
 
 	if outcome.format_choice_link:
@@ -148,18 +332,4 @@ async def download(
 			update, context, link=outcome.format_choice_link)
 		return
 
-	# 文件已经发给用户：登记「超时自动私密分享」，到期前点任一分享按钮就会取消待办
-	artifact = outcome.artifact
-	if artifact is not None:
-		schedule_auto_share(
-			context,
-			kind=artifact.kind,
-			item_id=artifact.item_id,
-			file_type=artifact.file_type,
-			user_id=user.id if user is not None else None,
-			user_name=display_name(user),
-		)
-
-	if query and query.message:
-		await query.edit_message_text("还请去源网站，给作者一个收藏/评论，以表支持")
-		delete_later(context, query.message, 2)
+	await _finish(update, context, query, user, outcome)
