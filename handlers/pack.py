@@ -9,6 +9,10 @@
 无参数时发三个按钮（当前年）；所选时间段没有文件时提示并重发按钮。
 超过 Telegram 50 MB 上限只提示、不上传；成功后 file_id 进长期缓存
 （缓存名就是 2026 / 2026H1 / 202601）。
+
+命中缓存时在当前更新里直接发送。未命中时先占住唯一的打包名额，
+回复「正在打包」后立刻返回，导出和上传放到后台；名额盖住上传。
+已有打包在进行时直接回复稍后再试。没有 Application 时仍在当前更新里做完。
 """
 
 from __future__ import annotations
@@ -84,32 +88,81 @@ async def pack(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		await message.reply_text(USAGE)
 		return
 
-	notice = await message.reply_text(NOTICE.format(title=period.title))
-	context.application.create_task(_run_pack(update, context, notice, period))
+	async def send(text: str, *, keyboard=None):
+		kwargs = {}
+		if keyboard is not None:
+			kwargs["reply_markup"] = keyboard
+		return await message.reply_text(text, **kwargs)
+
+	await _dispatch(update, context, period, send=send)
 
 
 async def start_pack(
 	update: Update, context: ContextTypes.DEFAULT_TYPE,
 	period: PackPeriod, *, message=None,
 ) -> None:
-	"""按钮回调入口：把原消息改成「⏳」后走同一套打包流程。"""
+	"""按钮回调入口：和 /pack 同一套流程。"""
 	query = update.callback_query
 	notice = message or (query.message if query else None)
 	if notice is None:
 		return
+
+	async def send(text: str, *, keyboard=None):
+		try:
+			await notice.edit_text(text, reply_markup=keyboard)
+		except Exception:
+			logger.warning("编辑打包提示失败", exc_info=True)
+		return notice
+
+	await _dispatch(update, context, period, send=send)
+
+
+async def _dispatch(update, context, period: PackPeriod, *, send) -> None:
+	"""命中缓存就在当前更新里发完；否则占名额后把导出和上传交给后台。"""
+	service = get_pack_service()
+	background = (
+		getattr(context, "application", None) is not None
+		and not service.cached_file(period)
+	)
+	if background and not service.try_acquire():
+		await send(BUSY, keyboard=_keyboard())
+		return
+
 	try:
-		await notice.edit_text(NOTICE.format(title=period.title))
+		notice = await send(NOTICE.format(title=period.title))
 	except Exception:
-		logger.warning("编辑打包提示失败", exc_info=True)
-	context.application.create_task(_run_pack(update, context, notice, period))
+		if background:
+			service.release()
+		raise
+
+	if not background:
+		await _run_pack(update, context, notice, period, holds_slot=False)
+		return
+	try:
+		context.application.create_task(
+			_run_pack(update, context, notice, period, holds_slot=True))
+	except Exception:
+		service.release()
+		raise
 
 
 async def _run_pack(
 	update: Update, context: ContextTypes.DEFAULT_TYPE,
-	notice, period: PackPeriod,
+	notice, period: PackPeriod, *, holds_slot: bool,
 ) -> None:
 	try:
-		result = await get_pack_service().pack(period)
+		await _finish_pack(update, context, notice, period, holds_slot)
+	finally:
+		if holds_slot:
+			get_pack_service().release()
+
+
+async def _finish_pack(
+	update: Update, context: ContextTypes.DEFAULT_TYPE,
+	notice, period: PackPeriod, holds_slot: bool,
+) -> None:
+	try:
+		result = await get_pack_service().pack(period, locked=holds_slot)
 	except PackBusyError:
 		await _edit(notice, BUSY, keyboard=_keyboard())
 		return
