@@ -470,6 +470,34 @@ class DownloadService:
 		)
 
 
+	def reserve_author_quota(self, user_id: str | int) -> None:
+		"""扣一次当日作者配额；不够抛 DownloadQuotaExceededError。"""
+		is_member = self._is_member(user_id)
+		if not self.quotas.consume(user_id, is_member=is_member):
+			raise self._quota_exceeded(user_id, is_member=is_member)
+
+
+	def refund_author_quota(self, user_id: str | int | None) -> None:
+		"""归还一次作者配额。无记录或已是 0 时不写盘。"""
+		self._refund_quota(user_id)
+
+
+	def _quota_exceeded(
+		self, user_id: str | int, *, is_member: bool,
+	) -> DownloadQuotaExceededError:
+		snapshot = self.quotas.status(user_id, is_member=is_member)
+		return DownloadQuotaExceededError(
+			used=int(snapshot.used or 0),
+			limit=int(snapshot.limit or 0),
+			base_limit=self.quotas.daily_limit,
+			share_bonus=self.quotas.share_bonus,
+			max_limit=self.quotas.max_limit,
+			is_member=is_member,
+			member_bonus=self.quotas.member_bonus,
+			member_max_limit=self.quotas.member_max_limit,
+		)
+
+
 	async def deliver(
 		self,
 		action: str,
@@ -477,18 +505,21 @@ class DownloadService:
 		*,
 		upload: UploadCallback,
 		user_id: str | int | None = None,
+		quota_reserved: bool = False,
 	) -> DownloadOutcome:
 		"""准备产物 -> 发给用户 -> 写 file_id/本地路径缓存 -> 本地文件延迟删除。
 
 		WebDAV 不在下载阶段上传：用户确认分享到正式频道或中转 cfy 放行后再归档。
 		下载作者（kind=author）按 TG 用户扣当日配额（见 storage/download_quotas.py）；
 		user_id 为空时（内部调用 / 测试）不扣配额。
+		``quota_reserved=True`` 表示调用方已经扣过，这里失败时仍会归还，不会再扣一次。
 		"""
 		# 锁覆盖「准备 + 上传」：并发的同一链接会等第一个上传完，
 		# 然后直接命中它写下的 file_id 缓存，不再重复抓取、落盘和上传。
 		async with _exclusive(link):
 			return await self._deliver(
-				action, link, upload=upload, user_id=user_id)
+				action, link, upload=upload, user_id=user_id,
+				quota_reserved=quota_reserved)
 
 
 	async def _deliver(
@@ -498,30 +529,20 @@ class DownloadService:
 		*,
 		upload: UploadCallback,
 		user_id: str | int | None = None,
+		quota_reserved: bool = False,
 	) -> DownloadOutcome:
 		kind = self._ACTIONS.get(action, (None, ""))[0]
-		quota_reserved = False
-		if kind == "author" and user_id is not None:
-			is_member = self._is_member(user_id)
-			if not self.quotas.consume(user_id, is_member=is_member):
-				snapshot = self.quotas.status(user_id, is_member=is_member)
-				raise DownloadQuotaExceededError(
-					used=int(snapshot.used or 0),
-					limit=int(snapshot.limit or 0),
-					base_limit=self.quotas.daily_limit,
-					share_bonus=self.quotas.share_bonus,
-					max_limit=self.quotas.max_limit,
-					is_member=is_member,
-					member_bonus=self.quotas.member_bonus,
-					member_max_limit=self.quotas.member_max_limit,
-				)
-			quota_reserved = True
-
+		owns_quota = False
 		try:
+			if kind == "author" and user_id is not None:
+				if not quota_reserved:
+					self.reserve_author_quota(user_id)
+				owns_quota = True
 			prepared = await self.prepare(action, link)
 			if isinstance(prepared, FormatChoice):
-				if quota_reserved:
+				if owns_quota:
 					self._refund_quota(user_id)
+					owns_quota = False
 				return DownloadOutcome(format_choice_link=prepared.link)
 
 			artifact = prepared
@@ -551,8 +572,8 @@ class DownloadService:
 						artifact.path, artifact.cache_key, LOCAL_FILE_KEEP_SECONDS)
 			return DownloadOutcome(artifact=artifact)
 		except BaseException:
-			# 抓取 / 落盘 / 上传失败都不该占用当天额度
-			if quota_reserved:
+			# 抓取 / 落盘 / 上传失败，以及任务被取消，都不该占用当天额度
+			if owns_quota:
 				self._refund_quota(user_id)
 			raise
 
