@@ -264,6 +264,46 @@ def test_pack_rejects_concurrent_run() -> None:
 	asyncio.run(scenario())
 
 
+def test_cached_pack_does_not_take_the_running_slot() -> None:
+	"""命中缓存不占名额，也不把别人正在打的包挤掉。"""
+	cache = FakeCache()
+	cache.set("pack:2026", "F1", file_name="2026.zip")
+
+	async def export(year, half, month=None, quiet=False):
+		raise AssertionError("命中缓存不应导出")
+
+	service = pack_module.PackService(export_func=export, cache=cache)
+	assert service.try_acquire() is True
+	try:
+		result = run(service.pack(pack_module.PackPeriod(2026)))
+		assert result.from_cache is True
+		assert result.file_id == "F1"
+		assert service.try_acquire() is False
+	finally:
+		service.release()
+
+
+def test_locked_pack_keeps_slot_until_caller_releases(tmp_path: Path) -> None:
+	"""调用方先占名额时，pack 结束不释放，上传还能算在同一次打包里。"""
+	archive = tmp_path / "2026.zip"
+	archive.write_bytes(b"zip")
+
+	async def export(year, half, month=None, quiet=False):
+		return ExportResult(archive, tmp_path, downloaded=1)
+
+	service = pack_module.PackService(export_func=export, cache=FakeCache())
+	assert service.try_acquire() is True
+	try:
+		result = run(service.pack(
+			pack_module.PackPeriod(2026), locked=True))
+		assert result.path == archive
+		assert service.try_acquire() is False
+	finally:
+		service.release()
+	assert service.try_acquire() is True
+	service.release()
+
+
 class FakeAdminPolicy:
 	def __init__(self, allowed: bool) -> None:
 		self.allowed = allowed
@@ -287,11 +327,15 @@ class FakeNotice:
 class FakeMessage:
 	def __init__(self) -> None:
 		self.replies: list[tuple[str, dict]] = []
+		self.edits: list[tuple[str, dict]] = []
 		self.notice = FakeNotice()
 
 	async def reply_text(self, text: str, **kwargs):
 		self.replies.append((text, kwargs))
 		return self.notice
+
+	async def edit_text(self, text: str, **kwargs) -> None:
+		self.edits.append((text, kwargs))
 
 
 class FakeApplication:
@@ -351,8 +395,22 @@ class FakeService:
 		self.remembered: list[tuple] = []
 		self.cleaned: list = []
 		self.forgotten: list = []
+		self.acquired = False
+		self.released = False
 
-	async def pack(self, period, *, force: bool = False):
+	def cached_file(self, period) -> str:
+		if self._result.from_cache:
+			return self._result.file_id
+		return ""
+
+	def try_acquire(self) -> bool:
+		self.acquired = True
+		return True
+
+	def release(self) -> None:
+		self.released = True
+
+	async def pack(self, period, *, force: bool = False, locked: bool = False):
 		return self._result
 
 	def remember(self, period, file_id, *, filename: str = "") -> None:
@@ -445,10 +503,11 @@ def test_pack_command_uses_cached_file_id(monkeypatch) -> None:
 
 	async def scenario() -> None:
 		await pack_handler.pack(update, context)
-		await asyncio.gather(*context.application.tasks)
 
 	asyncio.run(scenario())
 
+	assert context.application.tasks == []
+	assert service.acquired is False
 	assert upload.calls[0]["file_id"] == "F9"
 	assert service.remembered == []
 	assert service.forgotten == []
@@ -544,23 +603,159 @@ def test_pack_command_reports_too_large(monkeypatch) -> None:
 
 
 class BusyService:
-	async def pack(self, period, *, force: bool = False):
-		raise pack_module.PackBusyError("busy")
+	def cached_file(self, period) -> str:
+		return ""
+
+	def try_acquire(self) -> bool:
+		return False
+
+	def release(self) -> None:
+		raise AssertionError("未占名额不应归还")
 
 
 def test_pack_command_reports_busy(monkeypatch) -> None:
+	"""名额已被占住时直接回复，不先说正在打包，也不再排一个后台任务。"""
 	patch_admin(monkeypatch)
-	monkeypatch.setattr(pack_handler, "get_pack_service", BusyService)
+	monkeypatch.setattr(
+		pack_handler, "get_pack_service", lambda: BusyService())
 	update = FakeUpdate()
 	context = FakeContext("26")
 
 	async def scenario() -> None:
 		await pack_handler.pack(update, context)
+
+	asyncio.run(scenario())
+
+	assert context.application.tasks == []
+	text = update.effective_message.replies[-1][0]
+	assert "已有打包任务" in text
+	assert "正在打包" not in text
+
+
+def test_pack_miss_returns_before_export_and_holds_slot(monkeypatch, tmp_path) -> None:
+	"""未命中缓存：当前更新立刻返回，名额一直占到上传结束。"""
+	patch_admin(monkeypatch)
+	archive = tmp_path / "2026.zip"
+	archive.write_bytes(b"x")
+	period = pack_module.PackPeriod(2026)
+	started = asyncio.Event()
+	proceed = asyncio.Event()
+
+	class SlowService:
+		def __init__(self) -> None:
+			self.held = False
+			self.held_at_upload = None
+
+		def cached_file(self, period) -> str:
+			return ""
+
+		def try_acquire(self) -> bool:
+			if self.held:
+				return False
+			self.held = True
+			return True
+
+		def release(self) -> None:
+			self.held = False
+
+		async def pack(self, period, *, force: bool = False, locked: bool = False):
+			assert locked is True
+			assert self.held is True
+			started.set()
+			await proceed.wait()
+			return pack_module.PackResult(
+				period, path=archive, filename="2026.zip")
+
+		def remember(self, period, file_id, *, filename: str = "") -> None:
+			return None
+
+		async def cleanup(self, result) -> None:
+			return None
+
+	service = SlowService()
+	upload = FakeUpload()
+
+	async def tracked_upload(update, context, **kwargs):
+		service.held_at_upload = service.held
+		return await upload(update, context, **kwargs)
+
+	monkeypatch.setattr(pack_handler, "get_pack_service", lambda: service)
+	monkeypatch.setattr(pack_handler, "upload_file", tracked_upload)
+	update = FakeUpdate()
+	context = FakeContext("26")
+	other = FakeUpdate()
+	other_context = FakeContext("26")
+
+	async def scenario() -> None:
+		await pack_handler.pack(update, context)
+		assert context.application.tasks
+		assert upload.calls == []
+		await started.wait()
+		assert service.held is True
+		await pack_handler.pack(other, other_context)
+		proceed.set()
 		await asyncio.gather(*context.application.tasks)
 
 	asyncio.run(scenario())
 
-	assert "已有打包任务" in update.effective_message.notice.edits[-1][0]
+	assert "正在打包" in update.effective_message.replies[-1][0]
+	assert "已有打包任务" in other.effective_message.replies[-1][0]
+	assert other_context.application.tasks == []
+	assert service.held_at_upload is True
+	assert service.held is False
+	assert upload.calls[0]["path"] == archive
+
+
+def test_pack_releases_slot_when_scheduling_fails(monkeypatch) -> None:
+	patch_admin(monkeypatch)
+
+	class Slot:
+		def __init__(self) -> None:
+			self.held = False
+
+		def cached_file(self, period) -> str:
+			return ""
+
+		def try_acquire(self) -> bool:
+			self.held = True
+			return True
+
+		def release(self) -> None:
+			self.held = False
+
+	service = Slot()
+	monkeypatch.setattr(pack_handler, "get_pack_service", lambda: service)
+	update = FakeUpdate()
+	context = FakeContext("26")
+
+	def fail(coro):
+		coro.close()
+		raise RuntimeError("无法排入后台")
+
+	context.application.create_task = fail
+
+	with pytest.raises(RuntimeError, match="无法排入后台"):
+		run(pack_handler.pack(update, context))
+
+	assert service.held is False
+
+
+def test_start_pack_busy_edits_without_packing_notice(monkeypatch) -> None:
+	monkeypatch.setattr(
+		pack_handler, "get_pack_service", lambda: BusyService())
+	update = FakeUpdate()
+	update.callback_query = FakeQuery()
+	context = FakeContext()
+
+	run(pack_handler.start_pack(
+		update, context, pack_module.PackPeriod(2026),
+		message=update.callback_query.message))
+
+	text, kwargs = update.callback_query.message.edits[-1]
+	assert "已有打包任务" in text
+	assert "正在打包" not in text
+	assert kwargs["reply_markup"] is not None
+	assert context.application.tasks == []
 
 
 def test_pack_command_reports_unexpected_error(monkeypatch) -> None:
@@ -569,10 +764,23 @@ def test_pack_command_reports_unexpected_error(monkeypatch) -> None:
 	reported: list = []
 
 	class BrokenService:
-		async def pack(self, period, *, force: bool = False):
+		def __init__(self) -> None:
+			self.released = False
+
+		def cached_file(self, period) -> str:
+			return ""
+
+		def try_acquire(self) -> bool:
+			return True
+
+		def release(self) -> None:
+			self.released = True
+
+		async def pack(self, period, *, force: bool = False, locked: bool = False):
 			raise RuntimeError("boom")
 
-	monkeypatch.setattr(pack_handler, "get_pack_service", BrokenService)
+	service = BrokenService()
+	monkeypatch.setattr(pack_handler, "get_pack_service", lambda: service)
 	monkeypatch.setattr(
 		pack_handler, "report_unhandled_error",
 		lambda update, context, error: reported.append(error))
@@ -586,6 +794,7 @@ def test_pack_command_reports_unexpected_error(monkeypatch) -> None:
 	asyncio.run(scenario())
 
 	assert len(reported) == 1
+	assert service.released is True
 	assert "打包失败" in update.effective_message.notice.edits[-1][0]
 
 
