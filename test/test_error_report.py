@@ -46,12 +46,18 @@ class FakeUpdate:
 class FakeBot:
 	def __init__(self, *, fail: bool = False) -> None:
 		self.messages: list[dict] = []
+		self.documents: list[dict] = []
 		self.fail = fail
 
 	async def send_message(self, **kwargs) -> None:
+		self.messages.append(kwargs)
+
+	async def send_document(self, **kwargs) -> None:
 		if self.fail:
 			raise RuntimeError("Telegram 挂了")
-		self.messages.append(kwargs)
+		document = kwargs.get("document")
+		payload = document.getvalue() if hasattr(document, "getvalue") else b""
+		self.documents.append({**kwargs, "payload": payload})
 
 
 class FakeApplication:
@@ -91,12 +97,14 @@ def run_handler(update, context) -> None:
 	run(scenario())
 
 
-def patch_reporting(monkeypatch, *, channel="@transit", cooldown=600.0):
+def patch_reporting(monkeypatch, *, channel="@transit", cooldown=600.0, log_file=None):
 	monkeypatch.setattr(error_module, "TRANSIT_CHANNEL", channel)
 	monkeypatch.setattr(
 		error_module, "_error_reporter",
 		ErrorReporter(signature_cooldown=cooldown))
 	monkeypatch.setattr(error_module, "_ERROR_SECRETS", ("SECRET",))
+	if log_file is not None:
+		monkeypatch.setattr(error_module, "BOT_LOG_FILE", log_file)
 
 
 # ----- 文案与脱敏 -----
@@ -189,64 +197,95 @@ def test_reporter_hourly_cap() -> None:
 
 # ----- error_handler 接线 -----
 
-def test_error_handler_sends_redacted_report(monkeypatch) -> None:
-	patch_reporting(monkeypatch)
+def test_error_handler_sends_redacted_log(monkeypatch, tmp_path) -> None:
+	"""报错时发 bot.log，不发文字消息；上传副本里的密钥换成 ***。"""
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("request SECRET failed\n", encoding="utf-8")
+	patch_reporting(monkeypatch, log_file=log_file)
 	context = FakeContext(ValueError("bad SECRET token"))
 
 	run_handler(None, context)
 
-	assert len(context.bot.messages) == 1
-	message = context.bot.messages[0]
-	assert message["chat_id"] == "@transit"
-	assert "bad *** token" in message["text"]
-	assert "SECRET" not in message["text"]
-	assert message["disable_web_page_preview"] is True
+	assert context.bot.messages == []
+	assert len(context.bot.documents) == 1
+	document = context.bot.documents[0]
+	assert document["chat_id"] == "@transit"
+	assert document["filename"] == "bot.log"
+	assert document["caption"] == "⚠️ Bot 报错，见附件 bot.log"
+	payload = document["payload"].decode("utf-8")
+	assert payload == "request *** failed\n"
+	assert "SECRET" not in payload
+	assert log_file.read_text(encoding="utf-8") == "request SECRET failed\n"
 
 
-def test_error_handler_merges_suppressed_same_signature(monkeypatch) -> None:
-	patch_reporting(monkeypatch)
+def test_error_handler_merges_suppressed_same_signature(monkeypatch, tmp_path) -> None:
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("log\n", encoding="utf-8")
+	patch_reporting(monkeypatch, log_file=log_file)
 	first = FakeContext(ValueError("boom"))
 	second = FakeContext(ValueError("boom"))
 
 	run_handler(None, first)
 	run_handler(None, second)
 
-	assert len(first.bot.messages) == 1
+	assert len(first.bot.documents) == 1
+	assert first.bot.messages == []
+	assert second.bot.documents == []
 	assert second.bot.messages == []
 
 	other = FakeContext(RuntimeError("different"))
 	run_handler(None, other)
 
-	assert len(other.bot.messages) == 1
-	assert "另有 1 条同类错误" in other.bot.messages[0]["text"]
+	assert len(other.bot.documents) == 1
+	assert "另有 1 条同类错误" in other.bot.documents[0]["caption"]
+	assert other.bot.messages == []
 
 
-def test_error_handler_skips_when_channel_missing(monkeypatch) -> None:
-	patch_reporting(monkeypatch, channel="")
+def test_error_handler_skips_when_channel_missing(monkeypatch, tmp_path) -> None:
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("log\n", encoding="utf-8")
+	patch_reporting(monkeypatch, channel="", log_file=log_file)
 	context = FakeContext(ValueError("boom"))
 
 	run_handler(None, context)
 
 	assert context.bot.messages == []
+	assert context.bot.documents == []
 
 
-def test_error_handler_send_failure_is_swallowed(monkeypatch) -> None:
+def test_error_handler_skips_when_log_missing(monkeypatch, tmp_path) -> None:
+	patch_reporting(monkeypatch, log_file=tmp_path / "missing.log")
+	context = FakeContext(ValueError("boom"))
+
+	run_handler(None, context)
+
+	assert context.bot.messages == []
+	assert context.bot.documents == []
+
+
+def test_error_handler_send_failure_is_swallowed(monkeypatch, tmp_path) -> None:
 	"""错误上报自己也失败时只能写日志：不能再从 error_handler 里抛出去。"""
-	patch_reporting(monkeypatch)
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("log\n", encoding="utf-8")
+	patch_reporting(monkeypatch, log_file=log_file)
 	context = FakeContext(ValueError("boom"), fail=True)
 
 	run_handler(None, context)
 
 	assert context.bot.messages == []
+	assert context.bot.documents == []
 
 
-def test_error_handler_without_application_is_safe(monkeypatch) -> None:
-	patch_reporting(monkeypatch)
+def test_error_handler_without_application_is_safe(monkeypatch, tmp_path) -> None:
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("log\n", encoding="utf-8")
+	patch_reporting(monkeypatch, log_file=log_file)
 	context = FakeContext(ValueError("boom"), application=False)
 
 	run_handler(None, context)
 
 	assert context.bot.messages == []
+	assert context.bot.documents == []
 
 
 if __name__ == "__main__":
