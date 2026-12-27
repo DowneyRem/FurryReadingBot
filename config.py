@@ -43,6 +43,9 @@ SHARE_SCORE_THRESHOLD = 6.5
 
 # update 并发数：1 = 串行处理；越高越容易撞 Telegram 限流，也会把磁盘和线程池打满。
 CONCURRENT_UPDATES = 8
+# 作者整包（dan）未命中缓存时脱离当前 update，在后台打包。
+# 同时进行的个数与上面的 update 并发分开：1 = 同时只打一个，避免叠乘打满 Pixiv。
+AUTHOR_PACK_CONCURRENCY = 1
 
 
 # 时间参数：storage 里的 TTL / 冷却 / 有效期 -----
