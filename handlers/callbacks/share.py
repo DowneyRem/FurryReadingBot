@@ -350,10 +350,8 @@ async def share_private(
 async def share_reject(
 		update: Update, context: ContextTypes.DEFAULT_TYPE,
 		*, data: str) -> None:
-	query = update.callback_query
-	if query is not None:
-		await query.edit_message_reply_markup(reply_markup=None)
-
+	# 按钮已由 router 在进入这里之前清掉。再清一次会让 Telegram 返回
+	# 「Message is not modified」，异常发生在取消待办之前，超时自动私密分享就不会停。
 	parsed = parse_share_data(data)
 	if parsed is None:
 		return

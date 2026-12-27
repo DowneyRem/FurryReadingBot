@@ -491,6 +491,48 @@ def test_share_and_reject_cancel_pending(monkeypatch, tmp_path) -> None:
 	assert store.pending() == []
 
 
+def test_reject_button_cancels_auto_share_after_router_clears_markup(
+		monkeypatch, tmp_path) -> None:
+	"""路由先清掉分享按钮；拒绝分享仍要取消自动私密分享，不能因重复清按钮报错。"""
+	from telegram.error import BadRequest
+
+	from handlers.callbacks.router import button_callback
+
+	*_rest, store, _uploads, _archives, _deletes = patch_handler(
+		monkeypatch, tmp_path)
+	store.schedule("novel", "1", "txt", timeout_seconds=1800)
+
+	class MarkupQuery(FakeQuery):
+		def __init__(self) -> None:
+			super().__init__()
+			self.data = "snn;novel;1;txt"
+			self.cleared = False
+
+		async def answer(self, *args, **kwargs) -> None:
+			return None
+
+		async def edit_message_reply_markup(self, **kwargs) -> None:
+			if self.cleared:
+				raise BadRequest("Message is not modified")
+			self.cleared = True
+
+	update = FakeUpdate()
+	update.callback_query = MarkupQuery()
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs) -> None:
+		replies.append(text)
+
+	monkeypatch.setattr(
+		"handlers.callbacks.router.reply", fake_reply)
+
+	run(button_callback(update, FakeContext()))
+
+	assert update.callback_query.cleared is True
+	assert store.pending() == []
+	assert replies == []
+
+
 def test_download_callback_schedules_auto_share(monkeypatch, tmp_path) -> None:
 	"""下载成功（txt）就登记自动私密分享，带上下载者 ID 与名字。"""
 	*_rest, store, _uploads, _archives, _deletes = patch_handler(
