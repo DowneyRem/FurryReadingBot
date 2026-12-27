@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import zipfile
 
 import pytest
@@ -107,6 +108,54 @@ def test_names_with_separators_stay_inside_workdir(tmp_path, use_source) -> None
 
 	assert path.resolve().is_relative_to(tmp_path.resolve())
 	assert zip_names(path) == ["etc/单篇/逃逸.txt"]
+
+
+def _novel_path_logs(caplog) -> list[str]:
+	return [
+		record.getMessage() for record in caplog.records
+		if record.getMessage().startswith("下载小说：")
+	]
+
+
+def test_author_pack_logs_each_novel_path_like_single_download(
+		tmp_path, use_source, caplog) -> None:
+	"""作者整包里每一篇都打「下载小说：路径」，和单篇下载同一条。"""
+	single = novel("1", "短篇")
+	author = Author(
+		novel_id="1", novel_url="", novel_title="",
+		series_id=None, series_url=None, series_title=None,
+		author_id="9", author_url=AUTHOR_LINK, author_name="作者",
+		novel_ids=["1"],
+	)
+	use_source(FakeSource(novels=[single], author=author))
+
+	with caplog.at_level(logging.INFO, logger="services.packaging"):
+		build(NOVEL_LINK, "txt", tmp_path)
+		novel_logs = _novel_path_logs(caplog)
+		caplog.clear()
+		build(AUTHOR_LINK, "zip", tmp_path)
+		author_logs = _novel_path_logs(caplog)
+
+	assert len(novel_logs) == 1
+	assert novel_logs[0].startswith("下载小说：")
+	assert novel_logs[0].endswith("短篇.txt")
+	assert len(author_logs) == 1
+	assert author_logs[0].startswith("下载小说：")
+	assert author_logs[0].endswith("作者\\单篇\\短篇.txt") or author_logs[0].endswith(
+		"作者/单篇/短篇.txt")
+
+
+def test_series_txt_logs_saved_file_not_novel_link(tmp_path, use_source, caplog) -> None:
+	"""系列合并成一个 txt 时只打印这个文件的路径，不打印章节链接。"""
+	chapters = [novel("1", "第1章"), novel("2", "第2章")]
+	use_source(FakeSource(
+		novels=chapters, series_list=[series("1", "长篇", chapters)]))
+
+	with caplog.at_level(logging.INFO, logger="services.packaging"):
+		path = build(SERIES_LINK, "txt", tmp_path)
+
+	assert _novel_path_logs(caplog) == [f"下载小说：{path}"]
+	assert "src://novel" not in caplog.text
 
 
 def test_author_layout_and_same_title_series(tmp_path, use_source) -> None:

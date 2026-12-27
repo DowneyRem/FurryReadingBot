@@ -154,6 +154,11 @@ async def _fetch_novels(source: NovelSource, novel_ids: Iterable[str]) -> list[N
 	return novels
 
 
+def _log_novel_path(path: str | Path) -> None:
+	"""与单篇下载同一条日志：作者整包里也能对上每一篇的路径。"""
+	logger.info("下载小说：%s", path)
+
+
 def _series_as_txt(series: Series, file_type: str) -> bool:
 	if file_type in ("txt", "zip"):
 		return file_type == "txt"
@@ -162,12 +167,16 @@ def _series_as_txt(series: Series, file_type: str) -> bool:
 
 async def _write_novel(novel: Novel, folder: Path) -> Path:
 	path = _unique_path(folder / f"{safe_filename(novel.title)}.txt")
-	return await save_text(path, format_novel_text(novel))
+	saved = await save_text(path, format_novel_text(novel))
+	_log_novel_path(saved)
+	return saved
 
 
 async def _write_series_txt(series: Series, novels: list[Novel], folder: Path) -> Path:
 	path = _unique_path(folder / f"{safe_filename(series.title)}.txt")
-	return await save_text(path, format_series_text(series, novels))
+	saved = await save_text(path, format_series_text(series, novels))
+	_log_novel_path(saved)
+	return saved
 
 
 async def _write_series_dir(series: Series, novels: list[Novel], folder: Path) -> Path:
@@ -177,7 +186,9 @@ async def _write_series_dir(series: Series, novels: list[Novel], folder: Path) -
 	width = len(str(len(novels)))
 	for index, novel in enumerate(novels, start=1):
 		name = f"{index:0{width}d}_{safe_filename(novel.title)}.txt"
-		await save_text(target / name, format_novel_text(novel))
+		saved = target / name
+		await save_text(saved, format_novel_text(novel))
+		_log_novel_path(saved)
 	return target
 
 
