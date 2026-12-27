@@ -1,10 +1,11 @@
 """未捕获异常的上报文案、脱敏与限流。
 
-`bot.py` 的 error_handler 只在这里拼文案；纯函数，方便测试：
+中转频道收到的是 ``logs/bot.log``，不是这里拼出的长消息。
+这些纯函数仍供说明与测试使用：
 
 - `error_report_text()`：抬头（时间 / 用户 / 会话 / 异常类型）+ 完整 traceback，超长保留首尾；
-- `redact_secrets()`：把 Token / Cookie / 网盘密码替换成 ``***``；
-- `ErrorReporter`：按异常签名去重 + 全局窗口上限，避免异常风暴刷屏。
+- `redact_secrets()`：把 Token / Cookie / 网盘密码替换成 ``***``（上传日志前也会用）；
+- `ErrorReporter`：按异常签名去重 + 全局窗口上限，避免反复把同一份日志发进频道。
 """
 
 from __future__ import annotations
