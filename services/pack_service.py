@@ -44,8 +44,10 @@ CURRENT_PERIOD_TTL_DAYS = 1
 CACHE_PREFIX = "pack"
 _SEMESTER = re.compile(r"(\d{2}|\d{4})H([12])")
 
-# 单进程内只允许一个打包任务：PTB 是单进程，事件循环单线程，
-# 用布尔标记即可，避免 asyncio.Lock 跨事件循环绑定的问题。
+# 单进程内只允许一个未命中缓存的合集打包（含后面的上传）。
+# 事件循环是单线程的，布尔标记即可，避免 asyncio.Lock 绑死在某个循环上。
+# 命中缓存不占这个名额。handler 可以先 try_acquire，再 pack(locked=True)，
+# 上传结束后 release；直接 pack() 时名额只盖住导出本身。
 _running = False
 
 
@@ -184,26 +186,52 @@ class PackService:
 		self._cache = cache or get_file_cache()
 		self._today = today or (lambda: utc_now().date())
 
-	async def pack(
-		self, period: PackPeriod, *, force: bool = False,
-	) -> PackResult:
-		"""打包一个时间段；命中长期缓存时直接返回 file_id。"""
+	def cached_file(self, period: PackPeriod) -> str:
+		"""有效缓存里的 file_id；没有则返回空串。不占打包名额。"""
+		cached = self._cache.get_valid(period.cache_key)
+		if cached is None or not cached.file_id:
+			return ""
+		return str(cached.file_id)
+
+	def try_acquire(self) -> bool:
+		"""占住唯一的合集打包名额。已经有人在打时返回 False。"""
 		global _running
 		if _running:
-			raise PackBusyError("已有打包任务在进行")
+			return False
 		_running = True
-		try:
-			if not force:
-				cached = self._cache.get_valid(period.cache_key)
-				if cached is not None and cached.file_id:
-					return PackResult(
-						period,
-						file_id=str(cached.file_id),
-						filename=str(
-							cached.file_name or f"{period.name}.zip"),
-						from_cache=True,
-					)
+		return True
 
+	def release(self) -> None:
+		"""归还合集打包名额。重复归还无效果。"""
+		global _running
+		_running = False
+
+	async def pack(
+		self, period: PackPeriod, *, force: bool = False,
+		locked: bool = False,
+	) -> PackResult:
+		"""打包一个时间段；命中长期缓存时直接返回 file_id。
+
+		``locked=True`` 表示调用方已经 ``try_acquire``。这里不再抢名额，
+		结束时也不释放，方便调用方把上传算进同一个名额。
+		"""
+		if not force:
+			cached = self._cache.get_valid(period.cache_key)
+			if cached is not None and cached.file_id:
+				return PackResult(
+					period,
+					file_id=str(cached.file_id),
+					filename=str(
+						cached.file_name or f"{period.name}.zip"),
+					from_cache=True,
+				)
+
+		owns_lock = False
+		if not locked:
+			if not self.try_acquire():
+				raise PackBusyError("已有打包任务在进行")
+			owns_lock = True
+		try:
 			try:
 				result = await self._export(
 					period.year, period.half, month=period.month,
@@ -234,7 +262,8 @@ class PackService:
 			logger.exception("打包失败 period=%s", period.name)
 			raise PackError(f"打包失败：{error}") from error
 		finally:
-			_running = False
+			if owns_lock:
+				self.release()
 
 	def remember(
 		self, period: PackPeriod, file_id: str, *,
