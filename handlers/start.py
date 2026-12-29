@@ -135,8 +135,9 @@ def sponsor_text() -> str:
 	return "\n".join([
 		"🎁 当前会员权益：",
 		"作者打包下载：",
-		f"👑 会员用户：每天 {member_cap} 次",
-		f"👤 一般用户：每天 {guest_cap} 次",
+		f"👑 会员用户：每天 {member_cap} 次（不含分享奖励）",
+		f"👤 一般用户：每天 {guest_cap} 次（不含分享奖励）",
+		f"每公开分享1次，即可获得1次作者打包下载次数，每天最多可获的4次",
 		"",
 		"💜 购买会员激活码（爱发电）：",
 		"https://afdian.com/a/DowneyRem",
