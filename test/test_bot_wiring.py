@@ -17,15 +17,25 @@ from __future__ import annotations
 import asyncio
 
 from telegram.ext import Application, ChatMemberHandler, CommandHandler, TypeHandler
+from telegram.request import HTTPXRequest
 
 import bot
 from config import CONCURRENT_UPDATES
+from handlers.telegram.request import RetryingHTTPXRequest
 
 
 def build_test_app(monkeypatch) -> Application:
 	"""和 `bot.main()` 走同一套 `build_app()`，只把 Token 换成假的（不联网）。"""
 	monkeypatch.setattr(bot, "BOT_TOKEN", "123456:AAFakeTokenForWiringTest")
 	return bot.build_app()
+
+
+def test_outgoing_requests_retry_network_errors(monkeypatch) -> None:
+	"""回复、上传走带重试的连接；拉更新仍用库自己的重试，不把长轮询放大。"""
+	app = build_test_app(monkeypatch)
+
+	assert isinstance(app.bot.request, RetryingHTTPXRequest)
+	assert type(app.bot._request[0]) is HTTPXRequest
 
 
 def test_concurrent_updates_is_bounded(monkeypatch) -> None:
