@@ -106,7 +106,8 @@ def test_series_link_offers_first_chapter(monkeypatch) -> None:
 	monkeypatch.setattr(DownloadService, "inspect_text", fake_inspect)
 	monkeypatch.setattr(
 		DownloadService, "check_access",
-		lambda self, offer: AuthorAccess("allowed", "15478020", "安怀烈先"))
+		lambda self, offer, user_id=None: AuthorAccess(
+			"allowed", "15478020", "安怀烈先"))
 
 	update = FakeUpdate(SERIES_URL)
 	run(download_handler(update, FakeContext()))

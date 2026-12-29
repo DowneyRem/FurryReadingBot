@@ -279,6 +279,35 @@ def test_check_access_blacklisted(tmp_path) -> None:
 	assert access.author_name == "作者"
 
 
+def test_member_author_link_skips_furry_list(tmp_path) -> None:
+	"""会员发作者链接时不要求兽人作者名单；非会员和单篇链接仍然要求。"""
+	service, _ = make_service(
+		tmp_path, kind="author", list_manager=FakeListManager())
+	service.members.set_expires_at(
+		123, utc_now() + timedelta(days=30), plan_months=1)
+	offer = run(service.inspect_link(AUTHOR_LINK))
+
+	assert service.check_access(offer, user_id=123).status == "allowed"
+	assert service.check_access(offer).status == "needs_apply"
+	assert service.check_access(offer, user_id=999).status == "needs_apply"
+
+	novel, _ = make_service(
+		tmp_path, kind="novel", list_manager=FakeListManager(),
+		members=service.members)
+	novel_offer = run(novel.inspect_link(NOVEL_LINK))
+	assert novel.check_access(novel_offer, user_id=123).status == "needs_apply"
+
+
+def test_member_author_link_still_rejects_blacklist(tmp_path) -> None:
+	service, _ = make_service(
+		tmp_path, kind="author", list_manager=FakeListManager(black={"42"}))
+	service.members.set_expires_at(
+		123, utc_now() + timedelta(days=30), plan_months=1)
+	offer = run(service.inspect_link(AUTHOR_LINK))
+
+	assert service.check_access(offer, user_id=123).status == "blacklisted"
+
+
 def test_check_access_furry_and_needs_apply(tmp_path) -> None:
 	service, _ = make_service(
 		tmp_path, list_manager=FakeListManager(furry={"42"}))
@@ -845,6 +874,59 @@ def test_failed_author_download_refunds_quota(monkeypatch, tmp_path) -> None:
 	status = service.quotas.status(123)
 	assert status.used == 0
 	assert status.remaining == 2
+
+
+def test_member_can_download_unlisted_author(monkeypatch, tmp_path) -> None:
+	"""会员下载未收录作者整包：不因兽人作者名单被拒，并照常扣次数。"""
+	service, _ = make_service(
+		tmp_path, kind="author", item=make_author(),
+		list_manager=FakeListManager())
+	patch_cleanup(monkeypatch, service)
+	service.members.set_expires_at(
+		123, utc_now() + timedelta(days=30), plan_months=1)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	outcome = run(service.deliver(
+		"dan", AUTHOR_LINK, upload=upload, user_id=123))
+
+	assert outcome.artifact is not None
+	assert service.quotas.status(123, is_member=True).used == 1
+
+
+def test_member_author_download_still_rejects_blacklist(
+		monkeypatch, tmp_path) -> None:
+	service, _ = make_service(
+		tmp_path, kind="author", item=make_author(),
+		list_manager=FakeListManager(black={"42"}))
+	patch_cleanup(monkeypatch, service)
+	service.members.set_expires_at(
+		123, utc_now() + timedelta(days=30), plan_months=1)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	with pytest.raises(DownloadForbiddenError) as exc_info:
+		run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
+	assert exc_info.value.access.status == "blacklisted"
+	assert service.quotas.status(123, is_member=True).used == 0
+
+
+def test_member_novel_download_still_requires_furry_list(
+		monkeypatch, tmp_path) -> None:
+	service, _ = make_service(
+		tmp_path, kind="novel", list_manager=FakeListManager())
+	patch_cleanup(monkeypatch, service)
+	service.members.set_expires_at(
+		123, utc_now() + timedelta(days=30), plan_months=1)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "FILE_ID"
+
+	with pytest.raises(DownloadForbiddenError) as exc_info:
+		run(service.deliver("dn", NOVEL_LINK, upload=upload, user_id=123))
+	assert exc_info.value.access.status == "needs_apply"
 
 
 def test_forbidden_author_download_refunds_quota(
