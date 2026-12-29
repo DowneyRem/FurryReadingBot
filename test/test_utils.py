@@ -10,8 +10,8 @@ from datetime import timedelta
 
 from sources.linpx.config import NOVEL as LINPX_NOVEL
 from sources.linpx.config import NOVEL_PATTERN as LINPX_NOVEL_PATTERN
-from sources.pixiv.config import NOVEL as PIXIV_NOVEL
-from sources.pixiv.config import NOVEL_PATTERN as PIXIV_NOVEL_PATTERN
+from sources.pixiv.urls import NOVEL as PIXIV_NOVEL
+from sources.pixiv.urls import NOVEL_PATTERN as PIXIV_NOVEL_PATTERN
 from sources.utils import get_id
 from utils.json import to_int, to_str
 from utils.time import (

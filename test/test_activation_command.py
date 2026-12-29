@@ -11,6 +11,7 @@ import importlib
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+from config import author_daily_cap
 from handlers.start import ADMIN_COMMANDS, USER_COMMANDS, help_text
 from policy.admin import AdminDecision
 from services.membership_service import (
@@ -187,9 +188,11 @@ def test_sponsor_command_lists_membership_purchase() -> None:
 	assert "https://afdian.com/a/DowneyRem" in text
 	# 激活指引：私聊 + /redeem 用法（措辞可改，这两点不能丢）
 	assert "私聊" in text and "/redeem <激活码>" in text
-	# 权益说明：下载作者配额（文案里「整包 / 打包」措辞会换，这里只钉「下载 + 数字」）
+	# 权益说明：下载作者次数按配置现算，并计入公开分享奖励后的上限
 	assert "下载" in text
-	assert "10 次" in text and "5 次" in text
+	assert "公开分享" in text
+	assert f"{author_daily_cap(member=True)} 次" in text
+	assert f"{author_daily_cap(member=False)} 次" in text
 	assert "https://github.com/DowneyRem/FurryReadingBot" in text
 
 

@@ -18,7 +18,8 @@ from sources import fetch, resolve_source
 from sources.pixiv import PixivSource
 from sources.pixiv.errors import PixivNotFoundError, PixivParseError
 from sources.pixiv.links import normalize_link
-from sources.pixiv.parse import json_to_author, json_to_novel, json_to_series
+from sources.pixiv.web.backend import WebBackend
+from sources.pixiv.web.parse import json_to_author, json_to_novel, json_to_series
 from utils.json import JsonDict
 
 
@@ -158,7 +159,7 @@ class FakeClient:
 
 def _source() -> tuple[PixivSource, FakeClient]:
 	client = FakeClient()
-	return PixivSource(client=client), client
+	return PixivSource(backend=WebBackend(client=client)), client
 
 
 def test_can_handle() -> None:
@@ -227,7 +228,6 @@ def test_fetch_accepts_linpx_links() -> None:
 		("novel", NOVEL_ID),
 		("series", SERIES_ID),
 		("titles", SERIES_ID),
-		("novel", "1001"),
 		("author", AUTHOR_ID),
 		("works", AUTHOR_ID),
 	]
@@ -250,13 +250,9 @@ def test_fetch_series_fills_chapters_and_counts() -> None:
 	assert series.novel_ids == ["1001", "1002"]
 	assert series.novel_titles == ["第一章", "第二章"]
 	assert series.total == 2
-	# 系列接口不带点赞 / 阅读量，用首篇补齐
-	assert series.like_count == 12
-	assert series.read_count == 345
 	assert client.calls == [
 		("series", SERIES_ID),
 		("titles", SERIES_ID),
-		("novel", "1001"),
 	]
 
 
@@ -278,7 +274,6 @@ def test_fetch_series_skips_unavailable_chapters() -> None:
 	assert client.calls == [
 		("series", SERIES_ID),
 		("titles", SERIES_ID),
-		("novel", "1001"),
 	]
 
 
@@ -287,12 +282,9 @@ def test_fetch_series_without_available_chapters() -> None:
 	client.titles = [{"id": "1001", "title": "-----", "available": False}]
 	client.series = _envelope(_series_body(publishedContentCount=1))
 
-	series = run(src.fetch_series(SERIES_LINK))
+	with pytest.raises(PixivNotFoundError):
+		run(src.fetch_series(SERIES_LINK))
 
-	assert series.novel_ids == []
-	assert series.novel_titles == []
-	assert series.total == 0
-	# 没有可下载章节时不抓首篇补统计
 	assert client.calls == [("series", SERIES_ID), ("titles", SERIES_ID)]
 
 

@@ -13,6 +13,8 @@ def configure(monkeypatch, **values) -> list[str]:
 	"""固定一份「能启动」的配置，再按用例覆盖；返回 config_errors()。"""
 	base = {
 		"BOT_TOKEN": "123456:TEST",
+		"PIXIV_API": "app",
+		"PIXIV_TOKENS": ["token-a"],
 		"PIXIV_COOKIE": "111_aaa",
 		"SHARE_MODE": "prod",
 		"TEST_CHANNEL": "-1001",
@@ -30,15 +32,54 @@ def test_valid_prod_config_has_no_errors(monkeypatch) -> None:
 	assert configure(monkeypatch) == []
 
 
-def test_missing_bot_token_and_cookie_are_both_reported(monkeypatch) -> None:
-	errors = configure(monkeypatch, BOT_TOKEN="", PIXIV_COOKIE="")
+def test_missing_bot_token_and_pixiv_tokens_are_both_reported(monkeypatch) -> None:
+	errors = configure(monkeypatch, BOT_TOKEN="", PIXIV_TOKENS=[])
 	assert "BOT_TOKEN 未配置" in errors
-	assert "PIXIV_COOKIE 未配置" in errors
+	assert "PIXIV_TOKENS 未配置" in errors
 
 
-def test_pixiv_cookie_is_required(monkeypatch) -> None:
-	"""P 站小说不能只取公开内容：Cookie 是启动必需项，缺了直接退出。"""
-	assert configure(monkeypatch, PIXIV_COOKIE="") == ["PIXIV_COOKIE 未配置"]
+def test_app_mode_requires_refresh_tokens(monkeypatch) -> None:
+	"""默认走 App API：刷新令牌是启动必需项。"""
+	assert configure(monkeypatch, PIXIV_API="app", PIXIV_TOKENS=[]) == ["PIXIV_TOKENS 未配置"]
+
+
+def test_web_mode_requires_cookie(monkeypatch) -> None:
+	assert configure(monkeypatch, PIXIV_API="web", PIXIV_COOKIE="") == ["PIXIV_COOKIE 未配置"]
+
+
+def test_auto_mode_accepts_either_credential(monkeypatch) -> None:
+	assert configure(monkeypatch, PIXIV_API="auto", PIXIV_TOKENS=[], PIXIV_COOKIE="111_aaa") == []
+	assert configure(monkeypatch, PIXIV_API="auto", PIXIV_TOKENS=["token-a"], PIXIV_COOKIE="") == []
+	errors = configure(monkeypatch, PIXIV_API="auto", PIXIV_TOKENS=[], PIXIV_COOKIE="")
+	assert "PIXIV_API=auto 时至少要配置 PIXIV_TOKENS 或 PIXIV_COOKIE" in errors
+
+
+def test_unknown_pixiv_api_is_rejected(monkeypatch) -> None:
+	errors = configure(monkeypatch, PIXIV_API="graphql")
+	assert "PIXIV_API 只能是 app、web 或 auto" in errors
+
+
+def test_author_daily_cap_includes_public_share_rewards(monkeypatch) -> None:
+	"""公开分享奖励会把当天次数加到封顶，/sponsor 展示的是这个上限。"""
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_DAILY_LIMIT", 1)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_SHARE_BONUS", 1)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT", 5)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_BONUS", 5)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT", 10)
+	assert config.author_daily_cap(member=False) == 5
+	assert config.author_daily_cap(member=True) == 10
+
+
+def test_author_daily_cap_without_share_bonus_stays_at_base(monkeypatch) -> None:
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_DAILY_LIMIT", 1)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_SHARE_BONUS", 0)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT", 5)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_BONUS", 5)
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT", 10)
+	assert config.author_daily_cap(member=False) == 1
+	assert config.author_daily_cap(member=True) == 6
+	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT", 0)
+	assert config.author_daily_cap(member=True) == 1
 
 
 def test_unknown_share_mode_is_rejected(monkeypatch) -> None:

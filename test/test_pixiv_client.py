@@ -9,9 +9,9 @@ import pytest
 import io
 from dotenv import dotenv_values
 
-import sources.pixiv.client as client_module
-from infra.http import HttpError
-from sources.pixiv.client import (
+import sources.pixiv.web.client as client_module
+from sources.pixiv.web.http import HttpError
+from sources.pixiv.web.client import (
 	PixivAccount,
 	PixivClient,
 	extract_csrf_token,
@@ -24,9 +24,7 @@ from sources.pixiv.errors import (
 	PixivParseError,
 	PixivRateLimitError,
 )
-from sources.pixiv.urls import (
-	url_author_works_all,
-	url_author_works_latest,
+from sources.pixiv.web.urls import (
 	url_novel_data,
 	url_series_data,
 	url_series_novels_title,
@@ -73,11 +71,6 @@ def test_url_series_titles_and_author_all() -> None:
 	assert url_series_novels_title(7).endswith("/ajax/novel/series/7/content_titles")
 	assert url_user_works_all(42).endswith("/ajax/user/42/profile/all")
 	assert url_user_works_latest(42).endswith("/ajax/user/42/works/latest")
-
-
-def test_author_works_url_aliases() -> None:
-	assert url_author_works_all(42) == url_user_works_all(42)
-	assert url_author_works_latest(42) == url_user_works_latest(42)
 
 
 def test_headers_add_php_session_id() -> None:
