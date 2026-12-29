@@ -129,14 +129,14 @@ async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def sponsor_text() -> str:
-	"""会员 / 非会员的作者下载次数按当前配置现算，并计入公开分享能加到的奖励。"""
+	"""会员 / 非会员的作者下载次数按当前配置现算，不计入公开分享能加到的次数。"""
 	member_cap = author_daily_cap(member=True)
 	guest_cap = author_daily_cap(member=False)
 	return "\n".join([
 		"🎁 当前会员权益：",
 		"作者打包下载：",
-		f"👑 会员用户：每天 {member_cap} 次（已计入公开分享奖励）",
-		f"👤 一般用户：每天 {guest_cap} 次（已计入公开分享奖励）",
+		f"👑 会员用户：每天 {member_cap} 次",
+		f"👤 一般用户：每天 {guest_cap} 次",
 		"",
 		"💜 购买会员激活码（爱发电）：",
 		"https://afdian.com/a/DowneyRem",
