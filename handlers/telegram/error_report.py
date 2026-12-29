@@ -11,6 +11,8 @@ import logging
 from io import BytesIO
 from pathlib import Path
 
+from telegram.error import NetworkError
+
 from config import BOT_TOKEN, PIXIV_COOKIE, TRANSIT_CHANNEL, WEBDAV_PASSWORD
 from utils.error_report import (
 	ErrorReporter,
@@ -104,7 +106,23 @@ def report_unhandled_error(update, context, error: BaseException) -> bool:
 	return True
 
 
+def _polling_network_blip(update, error: BaseException | None) -> bool:
+	"""拉更新失败时 PTB 传入的 update 是 None，轮询循环会自己重试。
+
+	``TimedOut`` 是 ``NetworkError`` 的子类，一并算进去。
+	带更新的网络错误（例如回复用户时握手失败）仍按未处理异常上报。
+	"""
+	return update is None and isinstance(error, NetworkError)
+
+
 async def error_handler(update, context) -> None:
-	"""未捕获异常：写日志，并按限流把 bot.log 发到中转频道。"""
-	logger.error("更新处理出错: %s", context.error, exc_info=context.error)
-	report_unhandled_error(update, context, context.error)
+	"""未捕获异常：写日志，并按限流把 bot.log 发到中转频道。
+
+	拉更新时的网络抖动只记警告：通道已经断时再发日志只会失败。
+	"""
+	error = context.error
+	if _polling_network_blip(update, error):
+		logger.warning("拉更新时网络中断，将自动重试: %s", error)
+		return
+	logger.error("更新处理出错: %s", error, exc_info=error)
+	report_unhandled_error(update, context, error)
