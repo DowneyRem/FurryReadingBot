@@ -372,22 +372,47 @@ class DownloadService:
 		)
 
 
-	def check_access(self, offer: DownloadOffer) -> AuthorAccess:
-		"""按当前名单判断该作者能否下载（规则见 `policy.author`）。"""
-		return self._access(offer.author_id, offer.author_name)
+	def is_member(self, user_id: str | int | None) -> bool:
+		"""当前用户是否为有效会员。没有用户 ID 时按非会员。"""
+		if user_id is None:
+			return False
+		return self._is_member(user_id)
 
 
-	def _access(self, author_id: str, author_name: str) -> AuthorAccess:
+	def check_access(
+		self, offer: DownloadOffer, *, user_id: str | int | None = None,
+	) -> AuthorAccess:
+		"""按当前名单判断该作者能否下载（规则见 `policy.author`）。
+
+		作者链接且 ``user_id`` 是会员时，不要求在兽人作者名单里。
+		黑名单仍然拒绝。单篇和系列链接不受这个例外影响。
+		"""
+		return self._access(
+			offer.author_id,
+			offer.author_name,
+			skip_furry_list=self._member_author_link(offer.kind == "author", user_id),
+		)
+
+
+	def _member_author_link(
+		self, author_link: bool, user_id: str | int | None,
+	) -> bool:
+		return author_link and self.is_member(user_id)
+
+
+	def _access(
+		self, author_id: str, author_name: str, *, skip_furry_list: bool = False,
+	) -> AuthorAccess:
 		decision = self.policy.check(author_id, author_name)
-		if decision.can_download:
-			return AuthorAccess("allowed", decision.author_id, decision.author_name)
 		if decision.status == "blacklisted":
 			return AuthorAccess("blacklisted", decision.author_id, decision.author_name)
+		if decision.can_download or skip_furry_list:
+			return AuthorAccess("allowed", decision.author_id, decision.author_name)
 		return AuthorAccess("needs_apply", decision.author_id, decision.author_name)
 
 
 	async def prepare(
-		self, action: str, link: str
+		self, action: str, link: str, *, user_id: str | int | None = None,
 	) -> FormatChoice | DownloadArtifact:
 		"""缓存优先地准备下载产物；不负责上传。"""
 		mapping = self._ACTIONS.get(action)
@@ -398,11 +423,11 @@ class DownloadService:
 
 		# 同一链接串行：并发抓取/落盘会写同一个输出路径
 		async with _exclusive(link):
-			return await self._prepare(action, link)
+			return await self._prepare(action, link, user_id=user_id)
 
 
 	async def _prepare(
-		self, action: str, link: str
+		self, action: str, link: str, *, user_id: str | int | None = None,
 	) -> FormatChoice | DownloadArtifact:
 		kind, requested_type = self._ACTIONS[action]
 
@@ -433,7 +458,8 @@ class DownloadService:
 			logger.info("命中缓存 %s %s", cache_key, cached.file_name)
 			author_id = str(cached.author_id or "")
 			author_name = str(cached.author_name or "")
-			self._ensure_allowed(author_id, author_name)
+			self._ensure_allowed(
+				author_id, author_name, author_link=kind == "author", user_id=user_id)
 			local = str(cached.local_path or "")
 			local_path = Path(local) if local and Path(local).is_file() else None
 			return DownloadArtifact(
@@ -455,7 +481,9 @@ class DownloadService:
 			)
 
 		item = await self._fetch(target_link)
-		self._ensure_allowed(str(item.author_id), str(item.author_name))
+		self._ensure_allowed(
+			str(item.author_id), str(item.author_name),
+			author_link=kind == "author", user_id=user_id)
 		caption = str(item)
 		path = Path(await self._save(target_link, file_type))
 
@@ -581,7 +609,7 @@ class DownloadService:
 				if not quota_reserved:
 					self.reserve_author_quota(user_id)
 				owns_quota = True
-			prepared = await self.prepare(action, link)
+			prepared = await self.prepare(action, link, user_id=user_id)
 			if isinstance(prepared, FormatChoice):
 				if owns_quota:
 					self._refund_quota(user_id)
@@ -658,9 +686,15 @@ class DownloadService:
 		loop.create_task(_run())
 
 
-	def _ensure_allowed(self, author_id: str, author_name: str) -> None:
+	def _ensure_allowed(
+		self, author_id: str, author_name: str, *,
+		author_link: bool, user_id: str | int | None,
+	) -> None:
 		"""每次真正交付前按当前名单复查，菜单展示时的判定可能已过期。"""
-		access = self._access(author_id, author_name)
+		access = self._access(
+			author_id, author_name,
+			skip_furry_list=self._member_author_link(author_link, user_id),
+		)
 		if access.status != "allowed":
 			raise DownloadForbiddenError(access)
 

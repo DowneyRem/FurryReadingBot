@@ -43,7 +43,9 @@ async def download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 		await message.reply_text("获取作品信息失败，请稍后重试。")
 		return
 
-	access = service.check_access(offer)
+	user = getattr(update, "effective_user", None)
+	user_id = getattr(user, "id", None) if user is not None else None
+	access = service.check_access(offer, user_id=user_id)
 	if access.status == "blacklisted":
 		text = [
 			f"不好意思，作者 {access.author_name} 已禁止通过本 Bot 下载小说并分享至 {FURRY_READING} 以及 {FURRY_NOVELS}",
