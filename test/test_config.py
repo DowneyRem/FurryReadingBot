@@ -59,23 +59,16 @@ def test_unknown_pixiv_api_is_rejected(monkeypatch) -> None:
 	assert "PIXIV_API 只能是 app、web 或 auto" in errors
 
 
-def test_author_daily_cap_includes_public_share_rewards(monkeypatch) -> None:
-	"""公开分享奖励会把当天次数加到封顶，/sponsor 展示的是这个上限。"""
+def test_author_daily_cap_ignores_share_bonus(monkeypatch) -> None:
+	"""/sponsor 只算基础（会员再加会员加成），不超过封顶。公开分享奖励不改变这个数。"""
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_DAILY_LIMIT", 1)
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_SHARE_BONUS", 1)
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT", 5)
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_BONUS", 5)
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT", 10)
-	assert config.author_daily_cap(member=False) == 5
-	assert config.author_daily_cap(member=True) == 10
-
-
-def test_author_daily_cap_without_share_bonus_stays_at_base(monkeypatch) -> None:
-	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_DAILY_LIMIT", 1)
+	assert config.author_daily_cap(member=False) == 1
+	assert config.author_daily_cap(member=True) == 6
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_SHARE_BONUS", 0)
-	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT", 5)
-	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_BONUS", 5)
-	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT", 10)
 	assert config.author_daily_cap(member=False) == 1
 	assert config.author_daily_cap(member=True) == 6
 	monkeypatch.setattr(config, "AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT", 0)

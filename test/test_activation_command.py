@@ -188,9 +188,9 @@ def test_sponsor_command_lists_membership_purchase() -> None:
 	assert "https://afdian.com/a/DowneyRem" in text
 	# 激活指引：私聊 + /redeem 用法（措辞可改，这两点不能丢）
 	assert "私聊" in text and "/redeem <激活码>" in text
-	# 权益说明：下载作者次数按配置现算，并计入公开分享奖励后的上限
+	# 权益说明：下载作者次数按配置现算，文案不提公开分享奖励
 	assert "下载" in text
-	assert "公开分享" in text
+	assert "公开分享" not in text
 	assert f"{author_daily_cap(member=True)} 次" in text
 	assert f"{author_daily_cap(member=False)} 次" in text
 	assert "https://github.com/DowneyRem/FurryReadingBot" in text
