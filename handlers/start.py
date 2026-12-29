@@ -3,7 +3,7 @@ from __future__ import annotations
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from config import FURRY_READING
+from config import FURRY_READING, author_daily_cap
 from handlers.admin import promote_from_deeplink
 from handlers.telegram import (
 	all_chats_rights,
@@ -128,19 +128,25 @@ async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	await update.message.reply_text(text="\n".join(text), parse_mode="HTML")
 
 
-SPONSOR_TEXT = "\n".join([
-	"🎁 当前会员权益：",
-	"作者打包下载：每天基础 6 次，公开分享最多再 +4 次，封顶 10 次",
-	"（非会员：每天基础 1 次，公开分享最多 +4 次，封顶 5 次）",
-	"",
-	"💜 购买会员激活码（爱发电）：",
-	"https://afdian.com/a/DowneyRem",
-	"付款后在爱发电收到激活码 → 私聊 Bot 发送：/redeem <激活码>",
-	"会员费用将优先用于续费下一年度的服务器",
-	"",
-	"💖 Github Sponsor：",
-	"https://github.com/DowneyRem/FurryReadingBot",
-])
+def sponsor_text() -> str:
+	"""会员 / 非会员的作者下载次数按当前配置现算，并计入公开分享能加到的奖励。"""
+	member_cap = author_daily_cap(member=True)
+	guest_cap = author_daily_cap(member=False)
+	return "\n".join([
+		"🎁 当前会员权益：",
+		"作者打包下载：",
+		f"👑 会员用户：每天 {member_cap} 次（已计入公开分享奖励）",
+		f"👤 一般用户：每天 {guest_cap} 次（已计入公开分享奖励）",
+		"",
+		"💜 购买会员激活码（爱发电）：",
+		"https://afdian.com/a/DowneyRem",
+		"付款后在爱发电收到激活码 → 私聊 Bot 发送：/redeem <激活码>",
+		"⚠️ 注意：@FurryReadingBot 与 @PixivNBot 会员不通用",
+		"会员费用将优先用于续费下一年度的服务器",
+		"",
+		"💖 Github Sponsor：",
+		"https://github.com/DowneyRem/FurryReadingBot",
+	])
 
 
 async def sponsor(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -148,4 +154,4 @@ async def sponsor(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 	message = update.effective_message
 	if message is None:
 		return
-	await message.reply_text(SPONSOR_TEXT)
+	await message.reply_text(sponsor_text())

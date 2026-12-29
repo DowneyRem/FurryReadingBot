@@ -101,6 +101,27 @@ AUTHOR_DOWNLOAD_MEMBER_BONUS = 5
 AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT = 10
 
 
+def author_daily_cap(*, member: bool) -> int:
+	"""当天作者下载能达到的次数。``/sponsor`` 按这个数现算，不写死。
+
+	会员走会员封顶，否则走非会员封顶。公开分享奖励会把次数加到对应封顶，
+	所以 ``AUTHOR_DOWNLOAD_SHARE_BONUS > 0`` 时返回封顶。奖励为 0 时只算基础
+	（会员再加会员加成），并且不超过封顶。``member_max <= 0`` 视为没有会员档。
+	"""
+	member_tier = member and AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT > 0
+	if member_tier:
+		base = AUTHOR_DOWNLOAD_DAILY_LIMIT + AUTHOR_DOWNLOAD_MEMBER_BONUS
+		ceiling = AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT
+	else:
+		base = AUTHOR_DOWNLOAD_DAILY_LIMIT
+		ceiling = AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT
+	base = max(0, base)
+	ceiling = max(0, ceiling)
+	if AUTHOR_DOWNLOAD_SHARE_BONUS > 0:
+		return ceiling
+	return min(base, ceiling)
+
+
 # ⑨ 会员激活码：按时长分池生成，一码只能用一次（使用时绑定 TG 用户）
 #    码字符集去掉了易混字符（0O1I），剩 32 个；默认 5 组 × 4 = 20 字符 ≈ 100 bit 熵
 #    定时档位按固定天数折算（1/3/6/12 个月 → 30/91/182/365 天）
