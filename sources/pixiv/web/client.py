@@ -15,8 +15,14 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from infra.http import HttpError, drop_cached_json, get_json, get_text
-from sources.pixiv.config import (
+from sources.pixiv.errors import (
+	PixivAuthError,
+	PixivNetworkError,
+	PixivNotFoundError,
+	PixivParseError,
+	PixivRateLimitError,
+)
+from sources.pixiv.web.config import (
 	COOKIE_SEPARATOR,
 	ENV_COOKIE,
 	GLOBAL_MIN_INTERVAL,
@@ -28,14 +34,8 @@ from sources.pixiv.config import (
 	REFERER,
 	REQUEST_JITTER,
 )
-from sources.pixiv.errors import (
-	PixivAuthError,
-	PixivNetworkError,
-	PixivNotFoundError,
-	PixivParseError,
-	PixivRateLimitError,
-)
-from sources.pixiv.urls import (
+from sources.pixiv.web.http import HttpError, drop_cached_json, get_json, get_text
+from sources.pixiv.web.urls import (
 	url_novel_data,
 	url_series_data,
 	url_series_novels_title,

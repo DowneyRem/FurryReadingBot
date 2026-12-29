@@ -57,7 +57,9 @@ jobs:
           TRANSIT_CHANNEL: ${{ secrets.TRANSIT_CHANNEL }}
           FURRY_READING_NEW_GROUP: ${{ secrets.FURRY_READING_NEW_GROUP }}
           TEST_GROUP: ${{ secrets.TEST_GROUP }}
+          PIXIV_TOKENS: ${{ secrets.PIXIV_TOKENS }}
           PIXIV_COOKIE: ${{ secrets.PIXIV_COOKIE }}
+          PIXIV_API: ${{ secrets.PIXIV_API }}
           WEBDAV_BASEURL: ${{ secrets.WEBDAV_BASEURL }}
           WEBDAV_USERNAME: ${{ secrets.WEBDAV_USERNAME }}
           WEBDAV_PASSWORD: ${{ secrets.WEBDAV_PASSWORD }}
@@ -69,7 +71,7 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: ${{ secrets.SSH_PORT }}
           # 把上面 env 注入远端 shell（名称须与 env 键一致）
-          envs: BOT_TOKEN,FURRY_READING,FURRY_NOVELS,TEST_CHANNEL,TRANSIT_CHANNEL,FURRY_READING_NEW_GROUP,TEST_GROUP,PIXIV_COOKIE,WEBDAV_BASEURL,WEBDAV_USERNAME,WEBDAV_PASSWORD,PRIVATE_REPO,PRIVATE_REPO_TOKEN
+          envs: BOT_TOKEN,FURRY_READING,FURRY_NOVELS,TEST_CHANNEL,TRANSIT_CHANNEL,FURRY_READING_NEW_GROUP,TEST_GROUP,PIXIV_TOKENS,PIXIV_COOKIE,PIXIV_API,WEBDAV_BASEURL,WEBDAV_USERNAME,WEBDAV_PASSWORD,PRIVATE_REPO,PRIVATE_REPO_TOKEN
           # 不要打开 script_stop：drone-ssh 会按换行拆脚本并插入退出码检查，
           # 会弄坏 if/else 与 heredoc。「失败即中断」用首行 set -e 即可。
           script: |
@@ -108,7 +110,7 @@ jobs:
             uv sync
 
             # 4. 生成 .env
-            #    Secret 已在远端环境变量中；write_env.py 把 PIXIV_COOKIE 换行收成「a || b」单行，
+            #    Secret 已在远端环境变量中；write_env.py 把 PIXIV_TOKENS / PIXIV_COOKIE 换行收成「a || b」单行，
             #    每个 KEY 只写一行，避免 dotenv 解析失败。必需项为空会 exit 1。
             #    SHARE_MODE 等行为常量在 config.py，不走 .env。
             if [ ! -f deploy/write_env.py ]; then

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from telegram.error import NetworkError
 
-from config import BOT_TOKEN, PIXIV_COOKIE, TRANSIT_CHANNEL, WEBDAV_PASSWORD
+from config import BOT_TOKEN, PIXIV_COOKIE, PIXIV_TOKENS, TRANSIT_CHANNEL, WEBDAV_PASSWORD
 from utils.error_report import (
 	ErrorReporter,
 	error_signature,
@@ -29,7 +29,7 @@ BOT_LOG_FILE = Path("logs/bot.log")
 # 同一异常按签名冷却去重，全局窗口内限制上报次数
 _error_reporter = ErrorReporter()
 # 日志里可能带请求 URL / 登录态，上传前统一替换成 ***
-_ERROR_SECRETS = (BOT_TOKEN, PIXIV_COOKIE, WEBDAV_PASSWORD)
+_ERROR_SECRETS = (BOT_TOKEN, PIXIV_COOKIE, *PIXIV_TOKENS, WEBDAV_PASSWORD)
 _CAPTION = "⚠️ Bot 报错，见附件 bot.log"
 
 

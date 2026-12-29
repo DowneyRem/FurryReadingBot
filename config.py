@@ -8,7 +8,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-# P 站小说不能只取公开内容：登录态是启动必填项（见 config_errors()）
+
+
+def _split_list(raw: str) -> list[str]:
+	text = (raw or "").replace("||", "\n").replace(",", "\n")
+	return [part.strip() for part in text.splitlines() if part.strip()]
+
+
+# App API 用刷新令牌；Web API 用浏览器 Cookie。PIXIV_API：app / web / auto。
+PIXIV_TOKENS = _split_list(os.environ.get("PIXIV_TOKENS", ""))
+PIXIV_API = (os.environ.get("PIXIV_API") or "app").strip().lower() or "app"
 PIXIV_COOKIE = os.environ.get("PIXIV_COOKIE", "").strip()
 
 
@@ -90,6 +99,8 @@ AUTHOR_DOWNLOAD_SHARE_BONUS = 1
 AUTHOR_DOWNLOAD_MAX_DAILY_LIMIT = 5
 AUTHOR_DOWNLOAD_MEMBER_BONUS = 5
 AUTHOR_DOWNLOAD_MEMBER_MAX_DAILY_LIMIT = 10
+
+
 # ⑨ 会员激活码：按时长分池生成，一码只能用一次（使用时绑定 TG 用户）
 #    码字符集去掉了易混字符（0O1I），剩 32 个；默认 5 组 × 4 = 20 字符 ≈ 100 bit 熵
 #    定时档位按固定天数折算（1/3/6/12 个月 → 30/91/182/365 天）
@@ -109,8 +120,14 @@ def config_errors() -> list[str]:
 	errors: list[str] = []
 	if not BOT_TOKEN:
 		errors.append("BOT_TOKEN 未配置")
-	if not PIXIV_COOKIE:
+	if PIXIV_API not in {"app", "web", "auto"}:
+		errors.append("PIXIV_API 只能是 app、web 或 auto")
+	elif PIXIV_API == "app" and not PIXIV_TOKENS:
+		errors.append("PIXIV_TOKENS 未配置")
+	elif PIXIV_API == "web" and not PIXIV_COOKIE:
 		errors.append("PIXIV_COOKIE 未配置")
+	elif PIXIV_API == "auto" and not PIXIV_TOKENS and not PIXIV_COOKIE:
+		errors.append("PIXIV_API=auto 时至少要配置 PIXIV_TOKENS 或 PIXIV_COOKIE")
 	
 	if SHARE_MODE not in SHARE_MODES:
 		errors.append(f"SHARE_MODE 只能是 {' / '.join(SHARE_MODES)}，当前为 {SHARE_MODE!r}")
