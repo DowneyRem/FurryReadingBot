@@ -20,6 +20,7 @@ from telegram.ext import (
 from handlers import *
 from handlers.callbacks.share import resume_auto_shares
 from handlers.telegram import check_transit_rights, error_handler, setup_bot_commands
+from handlers.telegram.request import RetryingHTTPXRequest
 from config import *
 from infra.http import close_http
 from services.cache_service import install_fetch_cache
@@ -85,6 +86,7 @@ def build_app() -> Application:
 	app = (
 		Application.builder()
 		.token(BOT_TOKEN)
+		.request(RetryingHTTPXRequest())
 		.defaults(defaults)
 		.concurrent_updates(CONCURRENT_UPDATES)
 		.post_init(post_init)
