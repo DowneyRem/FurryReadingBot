@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 
+from telegram.error import NetworkError, TimedOut
+
 import handlers.telegram.error_report as error_module
 from utils.error_report import (
 	MAX_REPORT_CHARS,
@@ -274,6 +276,40 @@ def test_error_handler_send_failure_is_swallowed(monkeypatch, tmp_path) -> None:
 
 	assert context.bot.messages == []
 	assert context.bot.documents == []
+
+
+def test_polling_network_blip_is_not_reported(monkeypatch, tmp_path, caplog) -> None:
+	"""拉更新失败没有 update，库会重试；不发中转频道，也不打整段 traceback。"""
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("log\n", encoding="utf-8")
+	patch_reporting(monkeypatch, log_file=log_file)
+	gateway = FakeContext(NetworkError("Bad Gateway"))
+	connect = FakeContext(NetworkError("httpx.ConnectError: "))
+	timed_out = FakeContext(TimedOut("Timed out"))
+
+	with caplog.at_level("WARNING"):
+		run_handler(None, gateway)
+		run_handler(None, connect)
+		run_handler(None, timed_out)
+
+	assert gateway.bot.documents == []
+	assert connect.bot.documents == []
+	assert timed_out.bot.documents == []
+	assert "拉更新时网络中断，将自动重试: Bad Gateway" in caplog.text
+	assert "拉更新时网络中断，将自动重试: httpx.ConnectError:" in caplog.text
+	assert "Traceback" not in caplog.text
+
+
+def test_network_error_with_update_is_still_reported(monkeypatch, tmp_path) -> None:
+	"""回复用户时的网络错误有 update，更新已被确认，仍要上报。"""
+	log_file = tmp_path / "bot.log"
+	log_file.write_text("log\n", encoding="utf-8")
+	patch_reporting(monkeypatch, log_file=log_file)
+	context = FakeContext(NetworkError("httpx.ConnectError: "))
+
+	run_handler(FakeUpdate(), context)
+
+	assert len(context.bot.documents) == 1
 
 
 def test_error_handler_without_application_is_safe(monkeypatch, tmp_path) -> None:
