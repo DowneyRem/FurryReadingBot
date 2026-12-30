@@ -572,6 +572,61 @@ def test_species_only_tags_go_to_transit(monkeypatch, tmp_path) -> None:
 	assert share_service_module.TRANSIT_NOTICE in seen[0].caption
 
 
+def _dragon_vocab() -> Vocabulary:
+	return Vocabulary(
+		{
+			"meta": {"schema": 2, "match": "casefold"},
+			"Furry": {"group": "species", "order": 10, "aliases": ["兽人"]},
+			"Dragon": {
+				"group": "species",
+				"order": 40,
+				"parents": ["Furry"],
+				"aliases": ["龙"],
+			},
+			"Wolf": {
+				"group": "species",
+				"order": 30,
+				"parents": ["Furry"],
+				"aliases": ["狼"],
+			},
+		}
+	)
+
+
+def test_repeated_race_substrings_route_to_official_channel(
+	monkeypatch, tmp_path,
+) -> None:
+	"""火龙 / 灭尽龙 / 雷狼龙 不等于 #龙，但种族别名出现多次，按兽人小说发正式频道。"""
+	monkeypatch.setattr(tags_module, "get_vocabulary", _dragon_vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service, _cache, _records = make_service(
+		tmp_path, tags=("雷狼龙", "火龙", "灭尽龙"), score=7)
+	seen: list = []
+
+	result = run(service.share(request(), upload=uploader(seen=seen)))
+
+	assert result.status == "shared"
+	assert result.transit is False
+	assert result.channels == ("channel",)
+	assert share_service_module.TRANSIT_NOTICE not in seen[0].caption
+
+
+def test_single_race_substring_stays_in_transit(monkeypatch, tmp_path) -> None:
+	"""只含一次种族别名：仍无法判断，转中转频道。"""
+	monkeypatch.setattr(tags_module, "get_vocabulary", _dragon_vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service, _cache, _records = make_service(
+		tmp_path, channels=("channel",), tags=("火龙", "原创"))
+	seen: list = []
+
+	result = run(service.share(request(), upload=uploader(seen=seen)))
+
+	assert result.status == "shared"
+	assert result.transit is True
+	assert result.channels == ("@transit",)
+	assert share_service_module.TRANSIT_NOTICE in seen[0].caption
+
+
 def test_furry_subtag_still_routes_to_official_channel(monkeypatch, tmp_path) -> None:
 	"""兽人子类规范输出一定带 #Furry：只缓存 Bear 也按兽人处理。"""
 	vocab = Vocabulary(

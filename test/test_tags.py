@@ -22,6 +22,7 @@ from sources.tags import (
 	canonicalize_tags,
 	display_tags,
 	get_vocabulary,
+	furry_race_hits,
 	is_furry,
 	load_vocabulary,
 	normalize,
@@ -448,6 +449,99 @@ def test_is_furry_uses_parents_closure_for_species_subtags() -> None:
 	assert "Furry" in vocab.resolve("Bear")
 	assert is_furry(["Bear"], vocab=vocab)
 	assert not is_furry(["Human"], vocab=vocab)
+
+
+def _race_vocab() -> Vocabulary:
+	"""龙 / 狼 / 虎鲸，用来锁种族子串补判；兽人同义词和人类不该算种族。"""
+	return Vocabulary(
+		{
+			"meta": {"schema": 2, "match": "casefold"},
+			"Furry": {
+				"group": "species",
+				"order": 10,
+				"aliases": ["兽人", "獣"],
+			},
+			"FurryNovel": {
+				"group": "species",
+				"order": 11,
+				"parts": ["Furry"],
+				"print": False,
+				"aliases": ["兽人小说"],
+			},
+			"Human": {
+				"group": "species",
+				"order": 20,
+				"aliases": ["人类", "人類"],
+			},
+			"Wolf": {
+				"group": "species",
+				"order": 30,
+				"parents": ["Furry"],
+				"aliases": ["狼"],
+			},
+			"Dragon": {
+				"group": "species",
+				"order": 40,
+				"parents": ["Furry"],
+				"aliases": ["龙", "龍"],
+			},
+			"AnthroDragon": {
+				"group": "species",
+				"order": 41,
+				"parents": ["Dragon"],
+				"print": False,
+				"aliases": ["龙人"],
+			},
+			"Tiger": {
+				"group": "species",
+				"order": 50,
+				"parents": ["Furry"],
+				"aliases": ["虎"],
+			},
+			"Whale": {
+				"group": "species",
+				"order": 60,
+				"parents": ["Furry"],
+				"aliases": ["鲸"],
+			},
+			"Orca": {
+				"group": "species",
+				"order": 61,
+				"parents": ["Whale"],
+				"aliases": ["虎鲸"],
+			},
+			"Cat": {
+				"group": "species",
+				"order": 70,
+				"parents": ["Furry"],
+				"aliases": ["猫", "cat"],
+			},
+		}
+	)
+
+
+def test_is_furry_counts_race_substrings_when_exact_match_fails() -> None:
+	"""精确匹配失败时：种族别名出现多次才算兽人。单次、人类、兽人同义词都不算。"""
+	vocab = _race_vocab()
+	kwargs = {"vocab": vocab, "count_race_substrings": True}
+	assert is_furry(["雷狼龙", "火龙", "灭尽龙"], **kwargs)
+	assert is_furry(["#火龙", "＃灭尽龙"], **kwargs)
+	assert is_furry(["雷狼龙"], **kwargs)  # 同一标签里同时有狼和龙
+	assert is_furry(["龙龙"], **kwargs)  # 同一别名出现多次
+	assert not is_furry(["火龙"], **kwargs)
+	assert not is_furry(["猫娘"], **kwargs)
+	assert not is_furry(["龙人"], **kwargs)  # 龙人是更长的种族写法，只计一次
+	assert not is_furry(["虎鲸"], **kwargs)  # 不拆成虎 + 鲸
+	assert is_furry(["虎鲸", "火龙"], **kwargs)
+	assert not is_furry(["人类", "校园"], **kwargs)
+	assert not is_furry(["兽人小说同人", "獣控"], **kwargs)
+	# 作者申请那条路径不合计子串，避免多部作品的标签被加成
+	assert not is_furry(["雷狼龙", "火龙", "灭尽龙"], vocab=vocab)
+	assert is_furry(["Dragon"], vocab=vocab)
+	assert not is_furry(["Human"], vocab=vocab)
+	# 短英文别名不参与子串，避免 cat 命中 Category
+	assert "cat" not in vocab.furry_race_needles()
+	assert furry_race_hits(["Category", "Catch"], vocab) == 0
 
 
 def test_is_furry_degrades_when_vocabulary_unavailable(
