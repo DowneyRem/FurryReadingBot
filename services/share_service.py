@@ -6,7 +6,8 @@ Telegram 相关部分留在 handlers：
   - handler 只负责解析 callback、渲染状态文案。
 
 分流规则：
-  - 规范化标签命中 `Furry`（下载时写进缓存，判定见 `sources.tags.is_furry`）
+  - 规范化标签命中 `Furry`，或未识别标签里兽人种族别名出现至少两次
+    （下载时写进缓存，判定见 `sources.tags.is_furry`）
     → 正式频道（`targets()`，按模式与评分决定频道与群组）；
   - 标签信息不足 → `TRANSIT_CHANNEL` 中转频道，等管理员人工核验。
 
@@ -83,9 +84,10 @@ def resolve_work(link: str) -> tuple[str, str] | None:
 	item_id = get_id(link)
 	return (kind, item_id) if item_id else None
 
-# 作品级判定统一走 `sources.tags.is_furry()`：只认规范标签 #Furry，不按 group 判断。
+# 作品级判定统一走 `sources.tags.is_furry()`：先认规范标签 #Furry，不按 group 判断。
 # Human / NonHuman / DemiHuman 同属 species 组但不是兽人，不会命中；
 # Bear / Cat / Dragon 等子类通过词表 parents 闭包带上 Furry，同样命中。
+# 仍无法判断时，种族别名子串（龙 ⊂ 火龙 / 灭尽龙）合计至少两次也视为兽人。
 
 
 @dataclass(frozen=True)
@@ -356,8 +358,9 @@ class ShareService:
 		author_name = str(cached.author_name or "")
 		tags = tuple(cached.tags or ())
 
-		# 作品级判定：命中 Furry 才发正式频道，其余转中转频道人工核验
-		transit = not is_furry(tags)
+		# 作品级判定：命中 Furry，或这一部小说的种族别名子串够次数，才发正式频道。
+		# 子串补判只看当前作品的标签，不用于把多部作品标签合在一起的作者申请。
+		transit = not is_furry(tags, count_race_substrings=True)
 		if transit:
 			# 中转内容只发中转频道，不发群组
 			channels = (TRANSIT_CHANNEL,) if TRANSIT_CHANNEL else ()

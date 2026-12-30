@@ -136,6 +136,8 @@ class Vocabulary:
 		self.group_rank: dict[str, int] = {}
 		# 只存顶层解析结果，且是不可变集合：对外一律给副本
 		self._resolved: dict[str, frozenset[str]] = {}
+		# 兽人种族别名（归一后、按长度降序）：is_furry 子串补判用，首次用时再建
+		self._race_needles: tuple[str, ...] | None = None
 		self._validate()
 		self._build_index()
 		self._build_group_rank()
@@ -407,6 +409,53 @@ class Vocabulary:
 		return sorted(out, key=self.sort_key), rest
 
 
+	def _is_furry_race(self, name: str) -> bool:
+		"""species 组里、闭包含 Furry、且不是「兽人」本身的种族节点。"""
+		rec = self.tags.get(name)
+		if not isinstance(rec, dict) or rec.get("group") != SPECIES_GROUP:
+			return False
+		if name == "Furry":
+			return False
+		parts = rec.get("parts") if _is_str_list(rec.get("parts")) else []
+		# 兽人 / 兽文 这类同义词只拆成 Furry，不是龙、狼这种种族
+		if parts and set(parts) <= {"Furry"}:
+			return False
+		return "Furry" in self.resolve(name)
+
+
+	def furry_race_needles(self) -> tuple[str, ...]:
+		"""兽人种族的匹配别名，归一后按长度从长到短。
+
+		含 species 后缀扩展（狼 → 狼人 / 狼兽人），与精确索引同一套写法。
+		纯 ASCII 且短于 4 个字符的别名不收，避免把普通英文单词拆碎。
+		``#Furry`` 自己的别名不在这里。
+		"""
+		if self._race_needles is not None:
+			return self._race_needles
+		found: dict[str, None] = {}
+		for name, rec in self.tags.items():
+			if not isinstance(rec, dict) or not self._is_furry_race(name):
+				continue
+			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
+			for alias in aliases:
+				surface = _surface(alias)
+				self._add_race_needle(found, surface)
+				if not surface or surface.endswith(PERSON_SUFFIX):
+					continue
+				for suffix in SPECIES_SUFFIXES:
+					self._add_race_needle(found, surface + suffix)
+		self._race_needles = tuple(sorted(found, key=len, reverse=True))
+		return self._race_needles
+
+
+	@staticmethod
+	def _add_race_needle(found: dict[str, None], surface: str) -> None:
+		key = normalize(surface)
+		if not key or (key.isascii() and len(key) < 4):
+			return
+		found.setdefault(key, None)
+
+
 	def sort_key(self, name: str) -> tuple[int, int, str]:
 		"""输出顺序：group（声明序/首次出现序）→ order → 名字。"""
 		rec = self.tags.get(name)
@@ -663,25 +712,38 @@ def canonicalize_tags(raws: Iterable[str] | None) -> list[str]:
 
 
 # ---------- 兽人判定 ----------
-# 作品级「是不是兽人」只认规范标签 #Furry，**不看 group**：
+# 作品级「是不是兽人」先认规范标签 #Furry，**不看 group**：
 #   - Human / NonHuman / DemiHuman 虽然也属于 species 组，但不是兽人，不能误判；
 #   - Bear / Cat / Dragon 等兽人标签在词表里都挂了 parents（直接或间接）到 Furry，
 #     规范化后一定带 #Furry，所以命中它们同样算兽人。
-# 这条不变式由 test/test_tags.py 的 species 组守门用例锁住。
+# 精确判定失败时，再用兽人种族别名做子串补判（见 FURRY_RACE_MIN_HITS）：
+#   #雷狼龙 / #火龙 / #灭尽龙 不等于 #龙，但都含「龙」。
+# 解析本身仍不做子串匹配。这条不变式由 test/test_tags.py 守门。
+# 同一标签里命中两次，或两个标签各命中一次，都算达到次数。
+FURRY_RACE_MIN_HITS = 2
+
+
 def is_furry(
 	tags: Iterable[str] | None,
 	*,
 	vocab: Vocabulary | None = None,
+	count_race_substrings: bool = False,
 ) -> bool:
-	"""规范化标签 → 是否兽人作品：判定标准只有 ``#Furry``。
+	"""规范化标签 → 是否兽人作品。
 
 	入参应来自 `Novel/Series/Author.tags`（构造时已 `canonicalize_tags()`）或
 	`Vocabulary.resolve_all()` 的输出；未规范化的来源写法（如 ``兽人`` / ``熊``）
 	请先规范化，这里不再跑别名索引。
 
-	兽人标签「一定有 #furry」：即使只给 `Bear` / `Cat` 这类子类规范名，也会通过
-	父集闭包命中 `Furry`。`Human` / `NonHuman` / `DemiHuman` 的闭包不含 `Furry`，
-	因此不会被误判。
+	精确判定只认 ``#Furry``：`Bear` / `Cat` 这类子类规范名会通过父集闭包命中
+	`Furry`。`Human` / `NonHuman` / `DemiHuman` 的闭包不含 `Furry`，不会被误判。
+
+	``count_race_substrings=True`` 时，精确判定失败后再用兽人种族别名做子串补判：
+	标签含「龙」但不是 ``#龙``（如 ``雷狼龙`` / ``火龙`` / ``灭尽龙``）也算一次。
+	同一部作品里命中不少于 `FURRY_RACE_MIN_HITS` 次（多个标签，或同一标签里多次）
+	才视为兽人。``#Furry`` 自身的别名（兽人 / ケモノ）和 Human 系别名不参与。
+	只出现一次仍不算。分享单部小说时打开；作者申请会把多部作品的标签合在一起，
+	不要打开，否则两篇各出现一次也会被加成通过。
 
 	词表不可用时降级为「出现显式 ``#Furry`` 才算」，避免把标签全部当成兽人。
 	"""
@@ -707,11 +769,61 @@ def is_furry(
 			# 此时只认显式 #Furry，宁可转中转频道核对，也不放宽判定。
 			logger.debug("兽人判定时词表不可用，只认显式 #Furry", exc_info=True)
 			return False
-	return any(
+	if any(
 		"Furry" in vocabulary.resolve(name)
 		for name in names
 		if name in vocabulary.tags
-	)
+	):
+		return True
+	if not count_race_substrings:
+		return False
+	hits = furry_race_hits(names, vocabulary)
+	if hits >= FURRY_RACE_MIN_HITS:
+		logger.debug("兽人判定：种族标签子串命中 %d 次，视为兽人", hits)
+		return True
+	return False
+
+
+def furry_race_hits(tags: Iterable[str], vocab: Vocabulary) -> int:
+	"""统计标签里嵌进兽人种族别名的次数（精确词表匹配失败后的补判）。
+
+	每个标签先归一，再从左到右取当前位置能配上的最长别名，记 1 次并跳过这段。
+	因此 ``虎鲸`` 只算虎鲸一次，不会再拆成「虎」+「鲸」；``雷狼龙`` 里的
+	「狼」和「龙」各算一次。同一写法重复出现只计一次。
+	"""
+	needles = vocab.furry_race_needles()
+	if not needles:
+		return 0
+	total = 0
+	seen: set[str] = set()
+	for tag in tags:
+		if not isinstance(tag, str):
+			continue
+		surface = normalize(tag)
+		if not surface or surface in seen:
+			continue
+		seen.add(surface)
+		total += _count_race_hits(surface, needles)
+	return total
+
+
+def _count_race_hits(surface: str, needles: tuple[str, ...]) -> int:
+	"""``needles`` 必须按长度从长到短。命中后跳过整段，避免短别名再计一次。"""
+	hits = 0
+	index = 0
+	length = len(surface)
+	while index < length:
+		matched = 0
+		for needle in needles:
+			if surface.startswith(needle, index):
+				matched = len(needle)
+				break
+		if matched:
+			hits += 1
+			index += matched
+		else:
+			index += 1
+	return hits
 
 
 def _unique_surfaces(residual: Iterable[str]) -> dict[str, str]:
