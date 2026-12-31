@@ -7,13 +7,17 @@
 
 装配时还会顺手清理旧留档：补完 `aliases` 的写法在下次启动（或词表热加载成功）时
 就会被词表认出来，`purge_known_unknown_tags()` 把它们自动销账，不用人工再 `forget` 一遍。
+同时把正文小词表写到 `tags.toml` 旁边的 `FurryTerms.md`；词表热加载成功后再写一次。
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from pathlib import Path
 
+import sources.tags as tags_module
+from policy.content import format_body_furry_terms
 from sources.tags import (
 	Vocabulary,
 	get_vocabulary,
@@ -56,20 +60,49 @@ def install_tag_archive() -> None:
 	"""把未识别写法的留档接到 data/unknown_tags.json（进程启动调用一次）。
 
 	装配后立即清理一次：词表已经认识的旧写法不再留在未识别表里；
-	同时注册词表热加载回调：运行期 `tags.toml` 变了并热加载成功后也会再清一次。
+	同时注册词表热加载回调：运行期 `tags.toml` 变了并热加载成功后也会再清一次，
+	并重写正文小词表。
 	"""
 	set_unknown_recorder(get_unknown_tags().record)
-	set_vocabulary_reload_hook(_purge_after_vocabulary_reload)
+	set_vocabulary_reload_hook(_after_vocabulary_reload)
 	removed = purge_known_unknown_tags()
 	if removed:
 		logger.info("未识别标签清理：词表已认识 %d 条，已销账", removed)
+	export_body_furry_terms()
 
 
-def _purge_after_vocabulary_reload(vocab: Vocabulary) -> None:
-	"""词表热加载成功后：把 unknown_tags.json 里新词表已认识的写法销账。"""
+def _after_vocabulary_reload(vocab: Vocabulary) -> None:
+	"""词表热加载成功后：销掉已认识的未识别写法，并重写正文小词表。"""
 	removed = purge_known_unknown_tags(vocab)
 	if removed:
 		logger.info("词表热加载后清理已认识的未识别标签 %d 条", removed)
+	export_body_furry_terms(vocab)
+
+
+def body_furry_terms_path() -> Path:
+	"""小词表导出文件，和当前 ``tags.toml`` 放在同一目录。"""
+	return tags_module.DEFAULT_PATH.with_name("FurryTerms.md")
+
+
+def export_body_furry_terms(vocab: Vocabulary | None = None) -> Path | None:
+	"""把正文小词表写成文本。词表不可用或写盘失败时返回 None，不打断启动。"""
+	try:
+		vocabulary = vocab if vocab is not None else get_vocabulary()
+	except Exception as exc:
+		logger.warning("正文小词表未导出：%s", exc)
+		return None
+	target = body_furry_terms_path()
+	text = format_body_furry_terms(vocabulary)
+	temporary = target.with_name(target.name + ".tmp")
+	try:
+		target.parent.mkdir(parents=True, exist_ok=True)
+		temporary.write_text(text, encoding="utf-8", newline="\n")
+		temporary.replace(target)
+	except OSError:
+		logger.warning("正文小词表写出失败：%s", target, exc_info=True)
+		return None
+	logger.info("正文小词表已写出：%s", target)
+	return target
 
 
 def purge_known_unknown_tags(vocab: Vocabulary | None = None) -> int:
