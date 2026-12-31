@@ -103,7 +103,9 @@ def test_daily_reset_and_old_dates_are_pruned(tmp_path) -> None:
 	store.consume("42")
 	raw = json.loads(store.path.read_text(encoding="utf-8"))
 	# 写盘后只保留当天记录
-	assert raw["quotas"] == {"42": {"date": "2026-12-16", "used": 1, "bonus": 0}}
+	assert raw["quotas"] == {
+		"42": {"date": "2026-12-16", "used": 1, "bonus": 0, "pending": 1},
+	}
 
 
 def test_users_are_independent(tmp_path) -> None:
@@ -215,6 +217,74 @@ def test_default_day_is_utc_plus_8(monkeypatch, tmp_path) -> None:
 	monkeypatch.setattr(quota_module, "utc8_today", lambda: date(2026, 12, 15))
 	store = DownloadQuotaStore(path=tmp_path / "download_quotas.json")
 	assert store.status("42").date == "2026-12-15"
+
+
+def test_complete_keeps_the_charge_and_clears_the_mark(tmp_path) -> None:
+	"""文件已经发出：次数留下，未完成标记去掉。再启动不会退回。"""
+	store = _store(tmp_path)
+	assert store.consume("42") is True
+	assert store.status("42").pending == 1
+	store.complete("42")
+	status = store.status("42")
+	assert status.used == 1
+	assert status.pending == 0
+	assert store.refund_unfinished() == 0
+	assert store.status("42").used == 1
+	# 没有标记时再标一次完成，不写盘、不把次数减成负数
+	store.complete("42")
+	store.complete("999")
+	assert store.status("42").used == 1
+
+
+def test_refund_clears_the_unfinished_mark(tmp_path) -> None:
+	"""失败当场退回后，启动不再退第二次。"""
+	store = _store(tmp_path)
+	store.consume("42")
+	store.refund("42")
+	assert store.status("42").used == 0
+	assert store.status("42").pending == 0
+	assert store.refund_unfinished() == 0
+
+
+def test_startup_refunds_only_unfinished_same_day_charges(tmp_path) -> None:
+	"""当天没标完成的扣次在启动时退回。旧记录和已经完成的次数不动。"""
+	path = tmp_path / "download_quotas.json"
+	path.write_text(
+		json.dumps({
+			"quotas": {
+				"42": {"date": "2026-12-31", "used": 1, "bonus": 0},
+				"43": {"date": "2026-12-31", "used": 2, "bonus": 1, "pending": 1},
+				"44": {"date": "2026-12-30", "used": 1, "bonus": 0, "pending": 1},
+			},
+		}),
+		encoding="utf-8",
+	)
+	store = DownloadQuotaStore(
+		path=path, daily_limit=2, share_bonus=1, max_limit=5,
+		today=lambda: "2026-12-31")
+
+	assert store.refund_unfinished() == 1
+	assert store.status("42").used == 1
+	assert store.status("42").pending == 0
+	assert store.status("43").used == 1
+	assert store.status("43").pending == 0
+	assert store.status("43").bonus == 1
+	# 跨天的未完成记录随当天清理丢掉，不单独退回
+	assert store.status("44").used == 0
+	assert store.refund_unfinished() == 0
+
+
+def test_share_bonus_keeps_unfinished_mark(tmp_path) -> None:
+	"""分享加次数时不能把还没完成的扣次标记清掉。"""
+	store = _store(tmp_path)
+	store.consume("42")
+	store.add_share_bonus("42")
+	assert store.status("42").used == 1
+	assert store.status("42").bonus == 1
+	assert store.status("42").pending == 1
+	assert store.refund_unfinished() == 1
+	assert store.status("42").used == 0
+	assert store.status("42").bonus == 1
 
 
 def test_zero_limit_can_disable_download(tmp_path) -> None:

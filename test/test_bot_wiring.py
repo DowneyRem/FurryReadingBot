@@ -66,7 +66,7 @@ def test_transit_rights_check_is_registered(monkeypatch) -> None:
 
 
 def test_post_init_sets_commands_and_checks_transit_rights(monkeypatch) -> None:
-	"""运行 `post_init` 会依次设置命令菜单、执行中转频道权限自检、恢复自动私密分享待办。"""
+	"""运行 `post_init` 会设置命令菜单、自检权限、退回中断的作者打包次数、恢复自动私密分享。"""
 	app = build_test_app(monkeypatch)
 	called: list[tuple[str, object]] = []
 
@@ -76,18 +76,23 @@ def test_post_init_sets_commands_and_checks_transit_rights(monkeypatch) -> None:
 	async def fake_check(a) -> None:
 		called.append(("check", a))
 
+	def fake_refund() -> int:
+		called.append(("refund", None))
+		return 0
+
 	def fake_resume(a) -> int:
 		called.append(("resume", a))
 		return 0
 
 	monkeypatch.setattr(bot, "setup_bot_commands", fake_setup)
 	monkeypatch.setattr(bot, "check_transit_rights", fake_check)
+	monkeypatch.setattr(bot, "refund_interrupted_author_packs", fake_refund)
 	monkeypatch.setattr(bot, "resume_auto_shares", fake_resume)
 
 	asyncio.run(app.post_init(app))
 
 	assert called == [
-		("setup", app.bot), ("check", app), ("resume", app)]
+		("setup", app.bot), ("check", app), ("refund", None), ("resume", app)]
 
 
 def test_check_command_is_registered(monkeypatch) -> None:

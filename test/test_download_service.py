@@ -874,7 +874,9 @@ def test_failed_author_download_refunds_quota(monkeypatch, tmp_path) -> None:
 
 	status = service.quotas.status(123)
 	assert status.used == 0
+	assert status.pending == 0
 	assert status.remaining == 2
+	assert service.quotas.refund_unfinished() == 0
 
 
 def test_member_can_download_unlisted_author(monkeypatch, tmp_path) -> None:
@@ -1037,6 +1039,42 @@ def test_has_cached_author_pack_reads_local_zip(tmp_path) -> None:
 	assert service.has_cached_author_pack(AUTHOR_LINK) is False
 	cache.set("author:42:zip", "FILE_ID", file_name="a.zip")
 	assert service.has_cached_author_pack(AUTHOR_LINK) is True
+
+
+def test_successful_author_download_is_not_refunded_on_startup(
+		monkeypatch, tmp_path) -> None:
+	"""发出文件后标完成。下次启动不退回这次次数，也不续跑。"""
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	run(service.deliver("dan", AUTHOR_LINK, upload=upload, user_id=123))
+	assert service.quotas.status(123).used == 1
+	assert service.quotas.status(123).pending == 0
+	assert service.quotas.refund_unfinished() == 0
+	assert service.quotas.status(123).used == 1
+
+
+def test_interrupted_author_pack_is_refunded_on_startup(
+		monkeypatch, tmp_path) -> None:
+	"""只扣了次数、进程就停了：启动把这笔当天扣次退回，用户可以再下。"""
+	service, _ = make_service(tmp_path, kind="author", item=make_author())
+	patch_cleanup(monkeypatch, service)
+	service.reserve_author_quota(123)
+	assert service.quotas.status(123).pending == 1
+
+	assert service.quotas.refund_unfinished() == 1
+	assert service.quotas.status(123).used == 0
+	assert service.quotas.status(123).pending == 0
+
+	async def upload(artifact: DownloadArtifact) -> str:
+		return "ZIP_FILE_ID"
+
+	outcome = run(service.deliver(
+		"dan", AUTHOR_LINK, upload=upload, user_id=123))
+	assert outcome.artifact is not None
 
 
 def test_reserved_quota_is_not_consumed_twice(monkeypatch, tmp_path) -> None:
