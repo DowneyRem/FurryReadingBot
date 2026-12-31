@@ -220,6 +220,9 @@ class Vocabulary:
 				print_self = rec["print"]
 				if not isinstance(print_self, bool):
 					self._err(f"{name}.print: 必须是布尔值")
+			for field in ("body_prefix", "body_suffix"):
+				if field in rec and not isinstance(rec[field], bool):
+					self._err(f"{name}.{field}: 必须是布尔值")
 			for field in ("parts", "parents"):
 				refs = rec.get(field) if _is_str_list(rec.get(field)) else []
 				for ref in refs:
