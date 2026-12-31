@@ -9,6 +9,7 @@
 	python script/webdav_export.py --year 2026 --month 1     # 只 1 月
 
 默认输出到 ``files/export/<合集名>.zip``，目录为同名文件夹。
+同一年里已经下过的月份会硬链接复用，不再重新下载。
 核心导出能力在 ``services/webdav_export_service.py``，这里只保留 CLI 解析与输出。
 """
 
