@@ -7,6 +7,7 @@ Telegram 上传与提示留在 handler（本模块不 import telegram）。
 
 	26 / 2026      全年
 	26H1 / 2026H1  上半年（H2 同理）
+	26S1 / 2026S1  第 1 季度（1~3 月，S2 / S3 / S4 各 3 个月）
 	2601 / 202601  该月
 
 合法年份：2 位 ``20-50``（→ 2020-2050），4 位 ``2020-2050``。
@@ -38,11 +39,12 @@ YEAR_MIN_4 = 2020
 YEAR_MAX_4 = 2050
 # Telegram Bot API 单文件上限；超过先提示，不上传
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-# 当前时间段（当年 / 当前半年 / 当前月）还在新增文件，缓存只留 `CURRENT_PERIOD_TTL_DAYS`；
-# 已经走完的时间段不再变化，永久缓存。
+# 当前时间段（当年 / 当前半年 / 当前季度 / 当前月）还在新增文件，
+# 缓存只留 `CURRENT_PERIOD_TTL_DAYS`；已经走完的时间段不再变化，永久缓存。
 CURRENT_PERIOD_TTL_DAYS = 1
 CACHE_PREFIX = "pack"
 _SEMESTER = re.compile(r"(\d{2}|\d{4})H([12])")
+_QUARTER = re.compile(r"(\d{2}|\d{4})S([1-4])")
 
 # 单进程内只允许一个未命中缓存的合集打包（含后面的上传）。
 # 事件循环是单线程的，布尔标记即可，避免 asyncio.Lock 绑死在某个循环上。
@@ -70,15 +72,19 @@ class PackPeriod:
 	year: int
 	half: int | None = None
 	month: int | None = None
+	quarter: int | None = None
 
 	@property
 	def name(self) -> str:
-		return collection_name(self.year, self.half, self.month)
+		return collection_name(
+			self.year, self.half, self.month, self.quarter)
 
 	@property
 	def title(self) -> str:
 		if self.month is not None:
 			return f"{self.year} 年 {self.month:02d} 月"
+		if self.quarter is not None:
+			return f"{self.year} 第{self.quarter}季度"
 		if self.half == 1:
 			return f"{self.year} 上半年"
 		if self.half == 2:
@@ -94,6 +100,9 @@ class PackPeriod:
 		current = today or utc_now().date()
 		if self.month is not None:
 			return (self.year, self.month) < (current.year, current.month)
+		if self.quarter is not None:
+			end_month = self.quarter * 3
+			return (self.year, end_month) < (current.year, current.month)
 		if self.half is not None:
 			end_month = 6 if self.half == 1 else 12
 			return (self.year, end_month) < (current.year, current.month)
@@ -123,6 +132,13 @@ def parse_period(text: str) -> PackPeriod | None:
 	value = (text or "").strip().upper()
 	if not value:
 		return None
+
+	match = _QUARTER.fullmatch(value)
+	if match:
+		year = _year(match.group(1))
+		if year is None:
+			return None
+		return PackPeriod(year, quarter=int(match.group(2)))
 
 	match = _SEMESTER.fullmatch(value)
 	if match:
@@ -235,7 +251,7 @@ class PackService:
 			try:
 				result = await self._export(
 					period.year, period.half, month=period.month,
-					quiet=True)
+					quarter=period.quarter, quiet=True)
 			except RuntimeError as error:
 				raise PackConfigError(str(error)) from error
 
