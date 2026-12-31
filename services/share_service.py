@@ -9,7 +9,12 @@ Telegram 相关部分留在 handlers：
   - 规范化标签命中 `Furry`，或未识别标签里兽人种族别名出现至少两次
     （下载时写进缓存，判定见 `sources.tags.is_furry`）
     → 正式频道（`targets()`，按模式与评分决定频道与群组）；
-  - 标签信息不足 → `TRANSIT_CHANNEL` 中转频道，等管理员人工核验。
+  - 标签仍判断不了，且本地 txt 还在：用正文小词表再扫一遍
+    （`policy.content.body_suggests_furry`）。某个词在开头两段里都出现
+    才视为兽人小说。收颜色前缀、「兽 / 人 / 族」、「身 / 爪 / 根 / 棒 / 穴」
+    和两个字以上的动物名。单字和「头 / 吻 / 尾 / 蹄」不参与。zip 不参与分享，不扫；
+  - 标签和正文都不够、本地文件已删、或词表不可用 → `TRANSIT_CHANNEL`，
+    等管理员人工核验。不做大模型识别。
 
 群组规则（`targets()`）：
   - `prod`：仅当目标频道包含 `FURRY_READING` 时附带 `FURRY_READING_NEW_GROUP`；
@@ -34,6 +39,7 @@ from config import (
 	TRANSIT_CHANNEL,
 )
 from policy.author import AuthorPolicy
+from policy.content import BODY_SCAN_CHARS, body_suggests_furry
 from services import packaging
 from sources import resolve_source
 from sources.tags import is_furry
@@ -58,6 +64,7 @@ TransitApproveStatus = Literal[
 
 # 未确认兽人小说时挂在频道 caption 顶部：中转频道管理员据此判断要不要放行
 TRANSIT_NOTICE = "⚠️ 待核验：标签未命中 #Furry，先转中转频道，确认后再发正式频道"
+# 正文只扫单个 txt 的开头。后文多半是角色名字，再往下读几乎不增加召回。
 
 
 def official_caption(caption: str) -> str:
@@ -88,6 +95,25 @@ def resolve_work(link: str) -> tuple[str, str] | None:
 # Human / NonHuman / DemiHuman 同属 species 组但不是兽人，不会命中；
 # Bear / Cat / Dragon 等子类通过词表 parents 闭包带上 Furry，同样命中。
 # 仍无法判断时，种族别名子串（龙 ⊂ 火龙 / 灭尽龙）合计至少两次也视为兽人。
+# 标签还是判断不了，才读本地正文，走 policy.content 的小词表。
+
+
+def _local_body_is_furry(local_path: str) -> bool:
+	"""本地 txt 是否达到兽人词频。zip、目录、读不到的路径都当没有。"""
+	if not local_path:
+		return False
+	path = Path(local_path)
+	try:
+		if not path.is_file() or path.suffix.lower() != ".txt":
+			return False
+		data = path.read_bytes()[: BODY_SCAN_CHARS * 4]
+		text = data.decode("utf-8", errors="replace")[:BODY_SCAN_CHARS]
+	except Exception:
+		logger.warning("正文兽人词表扫描失败，改走中转", exc_info=True)
+		return False
+	if not text:
+		return False
+	return body_suggests_furry(text)
 
 
 @dataclass(frozen=True)
@@ -360,7 +386,10 @@ class ShareService:
 
 		# 作品级判定：命中 Furry，或这一部小说的种族别名子串够次数，才发正式频道。
 		# 子串补判只看当前作品的标签，不用于把多部作品标签合在一起的作者申请。
+		# 标签仍判断不了时，再用本地正文的小词表补一次。文件已删就维持中转。
 		transit = not is_furry(tags, count_race_substrings=True)
+		if transit and _local_body_is_furry(str(cached.local_path or "")):
+			transit = False
 		if transit:
 			# 中转内容只发中转频道，不发群组
 			channels = (TRANSIT_CHANNEL,) if TRANSIT_CHANNEL else ()
