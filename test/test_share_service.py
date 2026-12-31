@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import zipfile
 from datetime import timedelta
 
 import pytest
@@ -625,6 +626,112 @@ def test_single_race_substring_stays_in_transit(monkeypatch, tmp_path) -> None:
 	assert result.transit is True
 	assert result.channels == ("@transit",)
 	assert share_service_module.TRANSIT_NOTICE in seen[0].caption
+
+
+def _body_vocab() -> Vocabulary:
+	return Vocabulary(
+		{
+			"meta": {"schema": 2, "match": "casefold"},
+			"Furry": {"group": "species", "order": 10, "aliases": ["兽人"]},
+			"Dragon": {
+				"group": "species",
+				"order": 40,
+				"parents": ["Furry"],
+				"aliases": ["龙"],
+			},
+			"Wolf": {
+				"group": "species",
+				"order": 30,
+				"parents": ["Furry"],
+				"aliases": ["狼"],
+			},
+		}
+	)
+
+
+def _share_local(tmp_path, text: str, *, name: str = "a.txt"):
+	path = tmp_path / name
+	path.write_text(text, encoding="utf-8")
+	service, cache, _records = make_service(
+		tmp_path, channels=("channel",), tags=("Original", "R18"))
+	cache.set(
+		"novel:1:txt", "FILE_ID",
+		author_id="456", author_name="作者A", score=5.0,
+		tags=("Original", "R18"),
+		local_path=str(path),
+	)
+	return service
+
+
+def test_body_identity_terms_route_to_official_channel(monkeypatch, tmp_path) -> None:
+	"""标签判断不了，但正文里「兽人」次数够：发正式频道。"""
+	monkeypatch.setattr(tags_module, "get_vocabulary", _body_vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service = _share_local(tmp_path, "正文" + "兽人" * 5)
+	seen: list = []
+
+	result = run(service.share(request(), upload=uploader(seen=seen)))
+
+	assert result.status == "shared"
+	assert result.transit is False
+	assert result.channels == ("channel",)
+	assert share_service_module.TRANSIT_NOTICE not in seen[0].caption
+
+
+def test_generic_animal_words_stay_in_transit(monkeypatch, tmp_path) -> None:
+	"""龙重复很多次仍是普通动物词，不进正式频道。"""
+	monkeypatch.setattr(tags_module, "get_vocabulary", _body_vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service = _share_local(tmp_path, "龙" * 40)
+	seen: list = []
+
+	result = run(service.share(request(), upload=uploader(seen=seen)))
+
+	assert result.transit is True
+	assert result.channels == ("@transit",)
+	assert share_service_module.TRANSIT_NOTICE in seen[0].caption
+
+
+def test_body_scan_without_local_file_stays_in_transit(monkeypatch, tmp_path) -> None:
+	"""本地文件已经没了：扫不了正文，继续人工审核。"""
+	monkeypatch.setattr(tags_module, "get_vocabulary", _body_vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	service, cache, _records = make_service(
+		tmp_path, channels=("channel",), tags=("Original",))
+	cache.set(
+		"novel:1:txt", "FILE_ID",
+		author_id="456", author_name="作者A", score=5.0,
+		tags=("Original",),
+		local_path=str(tmp_path / "missing.txt"),
+	)
+
+	result = run(service.share(request(), upload=uploader()))
+
+	assert result.transit is True
+	assert result.channels == ("@transit",)
+
+
+def test_zip_is_not_scanned(monkeypatch, tmp_path) -> None:
+	"""zip 不参与分享，正文词频不统计压缩包里的 txt。"""
+	monkeypatch.setattr(tags_module, "get_vocabulary", _body_vocab)
+	monkeypatch.setattr(share_service_module, "TRANSIT_CHANNEL", "@transit")
+	packed = tmp_path / "novel.zip"
+	with zipfile.ZipFile(packed, "w") as archive:
+		archive.writestr("1.txt", "兽人" * 8)
+	service, cache, _records = make_service(
+		tmp_path, channels=("channel",), tags=("Original",))
+	cache.set(
+		"novel:1:txt", "FILE_ID",
+		author_id="456", author_name="作者A", score=5.0,
+		tags=("Original",),
+		local_path=str(packed),
+	)
+
+	result = run(service.share(request(), upload=uploader()))
+
+	assert result.status == "shared"
+	assert result.transit is True
+	assert result.channels == ("@transit",)
 
 
 def test_furry_subtag_still_routes_to_official_channel(monkeypatch, tmp_path) -> None:

@@ -19,13 +19,26 @@ from sources.tags import Vocabulary, canonicalize_tags, normalize
 from storage.unknown_tags import UnknownTagStore
 
 
+_TINY_TAGS = (
+	'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+	'[Furry]\ngroup = "species"\norder = 10\naliases = ["兽人"]\n'
+)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_store(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[UnknownTagStore]:
-	"""默认表换成临时文件，并完成装配；用例结束解除装配。"""
+	"""默认表换成临时文件，并完成装配；用例结束解除装配。
+
+	词表也指向临时文件，避免装配时把正文小词表写进真正的 data/。
+	"""
 	store = UnknownTagStore(tmp_path / "unknown_tags.json")
+	vocab_path = tmp_path / "tags.toml"
+	vocab_path.write_text(_TINY_TAGS, encoding="utf-8")
 	monkeypatch.setattr(tag_service, "get_unknown_tags", lambda: store)
+	monkeypatch.setattr(tags_module, "DEFAULT_PATH", vocab_path)
+	tags_module.reset_vocabulary_cache()
 	tag_service.install_tag_archive()
 	try:
 		yield store
@@ -33,6 +46,46 @@ def _isolated_store(
 		tags_module.set_unknown_recorder(None)
 		tags_module.set_vocabulary_reload_hook(None)
 		tags_module.reset_vocabulary_cache()
+
+
+def test_body_furry_terms_exported_beside_vocabulary(
+	tmp_path: Path, _isolated_store: UnknownTagStore
+) -> None:
+	"""启动装配写出小词表；tags.toml 热加载后再写一次。"""
+	exported = tmp_path / "FurryTerms.md"
+	text = exported.read_text(encoding="utf-8")
+	assert "兽人" in text
+	assert "新兽人别名" not in text
+
+	vocab_path = tmp_path / "tags.toml"
+	vocab_path.write_text(
+		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+		'[Furry]\ngroup = "species"\norder = 10\n'
+		'aliases = ["兽人", "新兽人别名"]\n',
+		encoding="utf-8",
+	)
+	# conftest 把 sources.tags.get_vocabulary 换成了样例词表；
+	# 热加载走 tag_service 持有的原函数。
+	reloaded = tag_service.get_vocabulary()
+	assert normalize("新兽人别名") in reloaded.alias_index
+
+	updated = exported.read_text(encoding="utf-8")
+	assert "新兽人别名" in updated
+	assert "\n## Furry\n" in updated
+	assert "- 原文：" in updated
+
+
+def test_export_skips_when_vocabulary_missing(
+	monkeypatch: pytest.MonkeyPatch,
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	def boom() -> Vocabulary:
+		raise FileNotFoundError("data/tags.toml 不存在")
+
+	monkeypatch.setattr(tag_service, "get_vocabulary", boom)
+	with caplog.at_level(logging.WARNING, logger="services.tag_service"):
+		assert tag_service.export_body_furry_terms() is None
+	assert "正文小词表未导出" in caplog.text
 
 
 def test_install_tag_archive_wires_recorder(_isolated_store: UnknownTagStore) -> None:
