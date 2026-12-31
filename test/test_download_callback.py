@@ -24,6 +24,7 @@ from services import (
 	DownloadQuotaExceededError,
 	DownloadService,
 	get_author_pack_limiter,
+	get_series_zip_limiter,
 )
 
 
@@ -394,6 +395,153 @@ def test_author_pack_failure_edits_the_notice(monkeypatch) -> None:
 	run(scenario())
 	assert update.callback_query.edits[-1] == "生成文件失败（磁盘或权限问题），请稍后重试。"
 	assert get_author_pack_limiter().running == 0
+
+
+def test_series_zip_cache_miss_returns_before_fetch(monkeypatch) -> None:
+	"""未命中缓存的系列 zip：按钮处理先返回，抓取在后台做，不扣作者配额。"""
+	get_series_zip_limiter().reset()
+	get_author_pack_limiter().reset()
+	started = asyncio.Event()
+	release = asyncio.Event()
+	seen: dict = {}
+	reserved: list = []
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		seen["action"] = action
+		seen["quota_reserved"] = quota_reserved
+		started.set()
+		await release.wait()
+		artifact = DownloadArtifact(
+			kind="series", item_id="9", file_type="zip",
+			target_link=LINK, caption=CAPTION, cache_key="series:9:zip",
+			filename="s.zip",
+		)
+		await upload(artifact)
+		return DownloadOutcome(artifact=artifact)
+
+	async def fake_upload(update, context, **kwargs):
+		return SentDocument(file_id="FILE_ID", message_id=1)
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(DownloadService, "has_cached_series_zip", lambda self, link: False)
+	monkeypatch.setattr(
+		DownloadService, "reserve_author_quota",
+		lambda self, user_id: reserved.append(user_id))
+	monkeypatch.setattr(download_handler, "upload_file", fake_upload)
+	monkeypatch.setattr(log_channel, "TEST_CHANNEL", "")
+
+	application = FakeApplication()
+	update = FakeUpdate()
+	update.effective_chat = FakeChat()
+
+	async def scenario() -> None:
+		await download_handler.download(
+			update, FakeContext(application=application), data=f"dsz;{LINK}")
+		assert started.is_set() is False
+		assert update.callback_query.edits == [download_handler.STARTED]
+		await started.wait()
+		release.set()
+		await asyncio.gather(*application.tasks)
+
+	run(scenario())
+	assert seen == {"action": "dsz", "quota_reserved": False}
+	assert reserved == []
+	assert get_series_zip_limiter().running == 0
+	assert get_author_pack_limiter().running == 0
+
+
+def test_series_zip_cache_hit_stays_on_the_update(monkeypatch) -> None:
+	"""缓存命中的系列 zip 仍在当前更新里发完，不占后台名额。"""
+	get_series_zip_limiter().reset()
+	seen: list[str] = []
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		seen.append(action)
+		return DownloadOutcome()
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(DownloadService, "has_cached_series_zip", lambda self, link: True)
+
+	application = FakeApplication()
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(application=application), data=f"dsz;{LINK}"))
+
+	assert seen == ["dsz"]
+	assert application.tasks == []
+	assert get_series_zip_limiter().running == 0
+
+
+def test_series_zip_busy_does_not_start_another(monkeypatch) -> None:
+	"""已有系列 zip 在打包时直接拒绝，不占作者整包名额，也不扣配额。"""
+	series = get_series_zip_limiter()
+	author = get_author_pack_limiter()
+	series.reset()
+	author.reset()
+	assert series.try_acquire() is True
+	reserved: list = []
+	replies: list[str] = []
+
+	async def fake_reply(update, context, text, **kwargs):
+		replies.append(text)
+
+	monkeypatch.setattr(download_handler, "reply", fake_reply)
+	monkeypatch.setattr(DownloadService, "has_cached_series_zip", lambda self, link: False)
+	monkeypatch.setattr(
+		DownloadService, "reserve_author_quota",
+		lambda self, user_id: reserved.append(user_id))
+
+	application = FakeApplication()
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(application=application), data=f"dsz;{LINK}"))
+
+	assert reserved == []
+	assert application.tasks == []
+	assert replies == [download_handler.SERIES_BUSY]
+	assert author.running == 0
+	series.reset()
+
+
+def test_series_zip_failure_edits_the_notice(monkeypatch) -> None:
+	"""后台系列 zip 失败时，把「已开始」改成失败说明，并放开名额。"""
+	get_series_zip_limiter().reset()
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		raise OSError("disk full")
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+	monkeypatch.setattr(DownloadService, "has_cached_series_zip", lambda self, link: False)
+
+	application = FakeApplication()
+	update = FakeUpdate()
+
+	async def scenario() -> None:
+		await download_handler.download(
+			update, FakeContext(application=application), data=f"dsz;{LINK}")
+		await asyncio.gather(*application.tasks)
+
+	run(scenario())
+	assert update.callback_query.edits[-1] == "生成文件失败（磁盘或权限问题），请稍后重试。"
+	assert get_series_zip_limiter().running == 0
+
+
+def test_series_txt_stays_on_the_update(monkeypatch) -> None:
+	"""系列 txt 仍然占着当前更新，不进后台名额。"""
+	get_series_zip_limiter().reset()
+	seen: list[str] = []
+
+	async def fake_deliver(self, action, link, *, upload, user_id=None, quota_reserved=False):
+		seen.append(action)
+		return DownloadOutcome()
+
+	monkeypatch.setattr(DownloadService, "deliver", fake_deliver)
+
+	application = FakeApplication()
+	run(download_handler.download(
+		FakeUpdate(), FakeContext(application=application), data=f"dst;{LINK}"))
+
+	assert seen == ["dst"]
+	assert application.tasks == []
+	assert get_series_zip_limiter().running == 0
 
 
 if __name__ == "__main__":

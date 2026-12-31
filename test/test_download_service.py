@@ -23,6 +23,7 @@ from services import (
 	DownloadUnsupportedActionError,
 	DownloadUnsupportedLinkError,
 	get_author_pack_limiter,
+	get_series_zip_limiter,
 )
 from storage.download_quotas import DownloadQuotaStore
 from storage.file_cache import FileCacheStore
@@ -1092,3 +1093,36 @@ def test_author_pack_limiter_rejects_when_full() -> None:
 	limiter.release()
 	assert limiter.try_acquire() is True
 	limiter.reset()
+
+
+def test_has_cached_series_zip_reads_local_zip(tmp_path) -> None:
+	"""系列链接只查 series:id:zip。单篇链接不查网络，直接视为未命中。"""
+	cache = FileCacheStore(path=tmp_path / "files_cache.json", default_ttl_days=1)
+	service = DownloadService(cache=cache)
+	fetches: list[str] = []
+
+	async def fetch(link: str):
+		fetches.append(link)
+		raise AssertionError("缓存判断不应抓网络")
+
+	service._fetch = fetch
+
+	assert service.has_cached_series_zip(SERIES_LINK) is False
+	cache.set("series:16181401:zip", "FILE_ID", file_name="s.zip")
+	assert service.has_cached_series_zip(SERIES_LINK) is True
+	assert service.has_cached_series_zip(NOVEL_LINK) is False
+	assert fetches == []
+
+
+def test_series_zip_limiter_stays_separate_from_author_pack() -> None:
+	"""系列 zip 与作者整包各同时 1 个，互不占用。"""
+	author = get_author_pack_limiter()
+	series = get_series_zip_limiter()
+	author.reset()
+	series.reset()
+	assert author.try_acquire() is True
+	assert series.try_acquire() is True
+	assert author.try_acquire() is False
+	assert series.try_acquire() is False
+	author.reset()
+	series.reset()
