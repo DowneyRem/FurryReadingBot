@@ -187,7 +187,7 @@ def _collect_body_terms(vocab: Vocabulary) -> dict[str, BodyTerm]:
 			continue
 		if item.origin == "suffix":
 			rec = vocab.tags.get(item.tag)
-			if isinstance(rec, dict) and not _body_flag(rec, "body_suffix"):
+			if isinstance(rec, dict) and _body_mode(rec, "body_suffix") == "off":
 				continue
 		found.setdefault(
 			item.needle,
@@ -201,13 +201,13 @@ def _collect_body_terms(vocab: Vocabulary) -> dict[str, BodyTerm]:
 			if not isinstance(alias, str):
 				continue
 			stem = normalize(alias)
-			if not _cjk_stem(stem) or stem.endswith("人"):
+			auto = _cjk_stem(stem) and not stem.endswith("人")
+			forced = _cjk_text(stem)
+			use_prefix = _expand_side(_body_mode(rec, "body_prefix"), auto=auto, forced=forced)
+			use_suffix = _expand_side(_body_mode(rec, "body_suffix"), auto=auto, forced=forced)
+			if not auto and not use_prefix and not use_suffix:
 				continue
-			for word, origin in _expansions(
-				stem,
-				prefix=_body_flag(rec, "body_prefix"),
-				suffix=_body_flag(rec, "body_suffix"),
-			):
+			for word, origin in _expansions(stem, prefix=use_prefix, suffix=use_suffix):
 				if word in found or word in _BLOCKED_TERMS or len(word) < 2:
 					continue
 				found[word] = BodyTerm(word, _term_tier(word) or "race", origin, name, stem)
@@ -229,16 +229,33 @@ def _simplify_terms(found: dict[str, BodyTerm]) -> dict[str, BodyTerm]:
 	return folded
 
 
-def _cjk_stem(surface: str) -> bool:
+def _cjk_text(surface: str) -> bool:
+	"""纯中日汉字，不含英文字母。"""
 	if not surface or any("a" <= char <= "z" for char in surface):
 		return False
-	return 1 <= len(surface) <= 3 and all("\u4e00" <= char <= "\u9fff" for char in surface)
+	return all("\u4e00" <= char <= "\u9fff" for char in surface)
 
 
-def _body_flag(rec: dict, field: str) -> bool:
-	"""标签上的正文展开开关。省略视为开。"""
+def _cjk_stem(surface: str) -> bool:
+	return _cjk_text(surface) and 1 <= len(surface) <= 3
+
+
+def _body_mode(rec: dict, field: str) -> str:
+	"""``true`` 强制展开，``false`` 关掉，省略只走原来的词干规则。"""
 	value = rec.get(field)
-	return True if value is None else value is True
+	if value is True:
+		return "force"
+	if value is False:
+		return "off"
+	return "auto"
+
+
+def _expand_side(mode: str, *, auto: bool, forced: bool) -> bool:
+	if mode == "off":
+		return False
+	if mode == "force":
+		return forced
+	return auto
 
 
 def _expansions(
@@ -255,7 +272,10 @@ def _expansions(
 	if prefix and stem not in _LATEX_STEMS:
 		words.extend((prefix + stem, "prefix") for prefix in prefixes)
 	if suffix:
-		words.extend((stem + suffix, "suffix") for suffix in suffixes + _BODY_SUFFIXES)
+		for suffix in suffixes + _BODY_SUFFIXES:
+			if stem.endswith("人") and suffix == "人":
+				continue
+			words.append((stem + suffix, "suffix"))
 	# 龙龙这种叠字不是动物名。老虎、狐狸这种两个字以上的才收。
 	if len(stem) >= 2 and len(set(stem)) > 1:
 		words.append((stem, "name"))
