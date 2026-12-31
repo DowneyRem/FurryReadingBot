@@ -36,16 +36,23 @@ TEST_GROUP = os.environ.get("TEST_GROUP", "").strip()
 
 # WebDAV 归档（可选）：仅在确认进入正式频道时上传长期区 root/小说/年/月
 # 触发：用户公开/匿名分享到正式频道，或中转管理员 cfy 放行
+# SHARE_MODE=test 不写生产根目录；配了 WEBDAV_TEST_ROOT 才上传到那个根
 WEBDAV_BASEURL = os.environ.get("WEBDAV_BASEURL", "").strip()
 WEBDAV_USERNAME = os.environ.get("WEBDAV_USERNAME", "").strip()
 WEBDAV_PASSWORD = os.environ.get("WEBDAV_PASSWORD", "").strip()
 WEBDAV_ROOT = "兽人小说"
 WEBDAV_OFFICIAL_DIR = "小说"
+WEBDAV_TEST_ROOT = os.environ.get("WEBDAV_TEST_ROOT", "").strip()
 
 
-# 分享模式：test 只发测试频道；prod 按评分分流到正式频道
+def read_share_mode(raw: str | None) -> str:
+	"""空值按 prod。大小写与首尾空白不影响。"""
+	return (raw or "prod").strip().lower() or "prod"
+
+
+# 分享模式：test 只发测试频道；prod 按评分分流到正式频道。来自环境变量，默认 prod
 SHARE_MODES = ("test", "prod")
-SHARE_MODE = "prod"
+SHARE_MODE = read_share_mode(os.environ.get("SHARE_MODE"))
 # prod 模式下，评分达到该值的作品同时发到兽人阅读和兽人小说；否则只发兽人小说
 SHARE_SCORE_THRESHOLD = 6.5
 
@@ -151,6 +158,8 @@ def config_errors() -> list[str]:
 	for name in required.get(SHARE_MODE, ()):
 		if not globals()[name]:
 			errors.append(f"SHARE_MODE={SHARE_MODE} 时必须配置 {name}")
+	if SHARE_MODE == "test" and WEBDAV_TEST_ROOT == WEBDAV_ROOT:
+		errors.append("SHARE_MODE=test 时 WEBDAV_TEST_ROOT 不能与生产根目录相同")
 
 	# WebDAV 可选；配了就必须是能用的 http(s) 地址
 	if WEBDAV_BASEURL:
