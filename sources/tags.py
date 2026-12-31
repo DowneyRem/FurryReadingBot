@@ -40,7 +40,7 @@ import tomllib
 import unicodedata
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -60,6 +60,22 @@ DEFAULT_ORDER = 10**6
 SPECIES_GROUP = "species"
 SPECIES_SUFFIXES = ("人", "兽人", "獸人", "獣人")
 PERSON_SUFFIX = "人"
+
+
+class FurryMention(NamedTuple):
+	"""一条正文候选：归一后的写法、它从哪来、属于哪个规范名。
+
+	``origin`` 为 ``alias`` 时，``source`` 就是这条别名本身。
+	``origin`` 为 ``suffix`` 时，``source`` 是被扩展的别名（如「狼」），
+	``needle`` 是加上「人 / 兽人」之后的写法。
+	"""
+
+	needle: str
+	origin: str
+	tag: str
+	source: str
+
+
 # 这些组的规范名惯例是全小写（#en #zh #txt），其余组建议 PascalCase
 LOWERCASE_GROUPS = {"format", "lang"}
 DEFAULT_PATH = Path(__file__).parent.parent.resolve() / "data" / "tags.toml"
@@ -94,6 +110,11 @@ def _surface(raw: str) -> str:
 def _split_surface_pieces(surface: str) -> list[str]:
 	"""只按 ``/`` 拆成非空片段，保留各片段在来源里的表面写法。"""
 	return [piece.strip() for piece in SPLIT_RE.split(surface) if piece.strip()]
+
+
+def _cjk_alias(surface: str) -> bool:
+	"""别名里没有英文字母。species 后缀只扩展这种写法。"""
+	return not any("a" <= char <= "z" for char in normalize(surface))
 
 
 def _is_str_list(value: Any) -> bool:
@@ -138,6 +159,8 @@ class Vocabulary:
 		self._resolved: dict[str, frozenset[str]] = {}
 		# 兽人种族别名（归一后、按长度降序）：is_furry 子串补判用，首次用时再建
 		self._race_needles: tuple[str, ...] | None = None
+		# 闭包含 Furry 的正文候选，首次用时再建
+		self._mention_aliases: tuple[FurryMention, ...] | None = None
 		self._validate()
 		self._build_index()
 		self._build_group_rank()
@@ -456,6 +479,60 @@ class Vocabulary:
 		found.setdefault(key, None)
 
 
+	def furry_mention_aliases(self) -> tuple[FurryMention, ...]:
+		"""闭包含 Furry 的正文候选，长的在前。
+
+		只收 ``aliases`` 里写明的写法，不收 TOML 表名（``FurryCore`` 不会变成
+		``furrycore``）。兽人种族再按匹配索引同一条规则扩展类人后缀，但只扩展
+		不含英文字母的别名：``狼`` → ``狼人`` / ``狼兽人``，不把 ``兽人`` 接到
+		``dragonborn`` 后面。显式别名优先于扩展。单字与短 ASCII 不收。
+		"""
+		if self._mention_aliases is not None:
+			return self._mention_aliases
+		found: dict[str, FurryMention] = {}
+		furry_records: list[tuple[str, dict[str, Any]]] = []
+		for name, rec in self.tags.items():
+			if not isinstance(rec, dict) or "Furry" not in self.resolve(name):
+				continue
+			furry_records.append((name, rec))
+			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
+			for alias in aliases:
+				surface = _surface(alias)
+				self._add_mention_alias(found, surface, "alias", name, surface)
+		for name, rec in furry_records:
+			# 只扩展种族（狼、龙），不扩展「兽人 / 兽文」这种身份词
+			if not self._is_furry_race(name):
+				continue
+			aliases = rec.get("aliases") if _is_str_list(rec.get("aliases")) else []
+			for alias in aliases:
+				surface = _surface(alias)
+				if not _cjk_alias(surface) or surface.endswith(PERSON_SUFFIX):
+					continue
+				for suffix in SPECIES_SUFFIXES:
+					self._add_mention_alias(
+						found, surface + suffix, "suffix", name, surface)
+		ordered = sorted(found.values(), key=lambda item: (-len(item.needle), item.needle))
+		self._mention_aliases = tuple(ordered)
+		return self._mention_aliases
+
+
+	@staticmethod
+	def _add_mention_alias(
+		found: dict[str, FurryMention],
+		surface: str,
+		origin: str,
+		tag: str,
+		source: str,
+	) -> None:
+		key = normalize(surface)
+		if len(key) < 2 or (key.isascii() and len(key) < 4):
+			return
+		# 显式别名优先，避免和后面的后缀扩展互相覆盖
+		if origin != "alias" and key in found:
+			return
+		found[key] = FurryMention(key, origin, tag, source)
+
+
 	def sort_key(self, name: str) -> tuple[int, int, str]:
 		"""输出顺序：group（声明序/首次出现序）→ order → 名字。"""
 		rec = self.tags.get(name)
@@ -744,6 +821,9 @@ def is_furry(
 	才视为兽人。``#Furry`` 自身的别名（兽人 / ケモノ）和 Human 系别名不参与。
 	只出现一次仍不算。分享单部小说时打开；作者申请会把多部作品的标签合在一起，
 	不要打开，否则两篇各出现一次也会被加成通过。
+
+	正文里的兽人词不在这里数。标签判断不了时，由 `policy.content.body_suggests_furry`
+	扫本地 txt。zip 不参与分享，不扫。
 
 	词表不可用时降级为「出现显式 ``#Furry`` 才算」，避免把标签全部当成兽人。
 	"""
