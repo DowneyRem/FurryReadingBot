@@ -191,6 +191,46 @@ def test_werewolf_uses_the_same_bar() -> None:
 	assert not body_suggests_furry("龙头" * 8, vocab=vocab)
 
 
+def test_tag_can_turn_off_prefix_or_suffix() -> None:
+	"""body_prefix / body_suffix 各自关闭。省略时仍展开。动物名不受这两个开关影响。"""
+	vocab = Vocabulary({
+		"meta": {"schema": 2, "match": "casefold"},
+		"Furry": {"group": "species", "order": 10, "aliases": ["兽人"]},
+		"Dragon": {
+			"group": "species", "order": 40, "parents": ["Furry"],
+			"aliases": ["龙"], "body_prefix": False,
+		},
+		"Wolf": {
+			"group": "species", "order": 30, "parents": ["Furry"],
+			"aliases": ["狼"], "body_suffix": False,
+		},
+		"Panda": {
+			"group": "species", "order": 50, "parents": ["Furry"],
+			"aliases": ["熊猫"], "body_prefix": False, "body_suffix": False,
+		},
+	})
+	terms = dict(body_furry_terms(vocab, simplify=False))
+	assert "黑龙" not in terms
+	assert "龙兽" in terms
+	assert "黑狼" in terms
+	assert "狼兽" not in terms
+	assert "狼人" not in terms
+	assert "狼身" not in terms
+	assert terms["熊猫"] == "race"
+	assert "黑熊猫" not in terms
+	assert "熊猫兽" not in terms
+	assert "熊猫人" not in terms
+	bad = Vocabulary({
+		"meta": {"schema": 2, "match": "casefold"},
+		"Furry": {"group": "species", "order": 10},
+		"Wolf": {
+			"group": "species", "order": 20, "parents": ["Furry"],
+			"aliases": ["狼"], "body_prefix": "no",
+		},
+	})
+	assert any("body_prefix" in error for error in bad.errors)
+
+
 def test_traditional_and_japanese_fold_into_simplified() -> None:
 	"""默认收成简体：龍兽和龙兽算同一个词。关掉开关则各算各的。"""
 	vocab = _vocab()
