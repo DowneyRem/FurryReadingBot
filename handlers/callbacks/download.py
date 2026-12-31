@@ -24,6 +24,7 @@ from services import (
 	DownloadInvalidLinkError,
 	DownloadUnsupportedActionError,
 	get_author_pack_limiter,
+	get_series_zip_limiter,
 )
 
 
@@ -31,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 STARTED = "开始打包下载，请稍后……"
 BUSY = "该作者正在打包下载"
+SERIES_BUSY = "该系列正在打包下载"
 SUPPORT = "还请去源网站，给作者一个收藏/评论，以表支持"
 
 
@@ -94,19 +96,31 @@ def _chat_id(update: Update) -> int | str | None:
 	return chat.id if chat is not None else None
 
 
-def _background_author_pack(
+def _background_pack(
 	action: str,
 	user: User | None,
 	context: ContextTypes.DEFAULT_TYPE,
 	service: DownloadService,
 	link: str,
 ) -> bool:
-	"""未命中缓存的作者整包放到后台。没有 Application 时仍在当前更新里做完。"""
-	if action != "dan" or user is None:
+	"""未命中缓存的作者整包 / 系列 zip 放到后台。
+
+	没有 Application 时仍在当前更新里做完。系列 txt 与单篇不走这里。
+	"""
+	if user is None or getattr(context, "application", None) is None:
 		return False
-	if getattr(context, "application", None) is None:
-		return False
-	return not service.has_cached_author_pack(link)
+	if action == "dan":
+		return not service.has_cached_author_pack(link)
+	if action == "dsz":
+		return not service.has_cached_series_zip(link)
+	return False
+
+
+def _pack_slot(action: str):
+	"""作者整包与系列 zip 各有一个名额，互不占用。"""
+	if action == "dsz":
+		return get_series_zip_limiter(), SERIES_BUSY
+	return get_author_pack_limiter(), BUSY
 
 
 async def _tell(query, context, chat_id, text: str) -> None:
@@ -197,71 +211,78 @@ async def _finish(
 		delete_later(context, query.message, 2)
 
 
-async def _enqueue_author_pack(
+async def _enqueue_pack(
 	update: Update,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
+	action: str,
 	service: DownloadService,
 	link: str,
 	user: User,
 ) -> None:
-	"""占一个打包名额、扣配额，然后把抓取和上传交给后台任务。"""
+	"""占一个打包名额，然后把抓取和上传交给后台任务。
+
+	只有作者整包扣每日配额。系列 zip 不扣。
+	"""
 	query = update.callback_query
 	chat_id = _chat_id(update)
-	limiter = get_author_pack_limiter()
+	limiter, busy = _pack_slot(action)
 	if not limiter.try_acquire():
-		await reply(update, context, BUSY)
+		await reply(update, context, busy)
 		return
 
-	try:
-		service.reserve_author_quota(user.id)
-	except DownloadQuotaExceededError as error:
-		limiter.release()
-		await reply(update, context, quota_text(error))
-		return
-	except Exception:
-		limiter.release()
-		raise
+	if action == "dan":
+		try:
+			service.reserve_author_quota(user.id)
+		except DownloadQuotaExceededError as error:
+			limiter.release()
+			await reply(update, context, quota_text(error))
+			return
+		except Exception:
+			limiter.release()
+			raise
 
 	await _tell(query, context, chat_id, STARTED)
 	try:
-		context.application.create_task(_run_author_pack(
-			update, context, service=service, link=link,
+		context.application.create_task(_run_pack(
+			update, context, action=action, service=service, link=link,
 			user=user, chat_id=chat_id,
 		))
 	except Exception:
 		limiter.release()
-		service.refund_author_quota(user.id)
+		if action == "dan":
+			service.refund_author_quota(user.id)
 		raise
 
 
-async def _run_author_pack(
+async def _run_pack(
 	update: Update,
 	context: ContextTypes.DEFAULT_TYPE,
 	*,
+	action: str,
 	service: DownloadService,
 	link: str,
 	user: User,
 	chat_id: int | str | None,
 ) -> None:
-	"""后台打包。名额在结束时归还；失败额度由 deliver 归还。
+	"""后台打包。名额在结束时归还；作者整包失败时的额度由 deliver 归还。
 
-	任务若在 ``deliver`` 还没开始时就被取消，这里补一次归还。
-	``deliver`` 自己失败时已经归还，不能再退一次。
+	任务若在 ``deliver`` 还没开始时就被取消，作者整包在这里补一次归还。
+	``deliver`` 自己失败时已经归还，不能再退一次。系列 zip 没有配额。
 	"""
 	query = update.callback_query
-	limiter = get_author_pack_limiter()
+	limiter, _busy = _pack_slot(action)
 	entered = False
 
 	async def run() -> DownloadOutcome:
 		nonlocal entered
 		entered = True
 		return await service.deliver(
-			"dan", link,
+			action, link,
 			upload=lambda artifact: _send_artifact(
 				update, context, artifact, user=user, chat_id=chat_id),
 			user_id=user.id,
-			quota_reserved=True,
+			quota_reserved=action == "dan",
 		)
 
 	try:
@@ -270,13 +291,13 @@ async def _run_author_pack(
 		finally:
 			limiter.release()
 	except asyncio.CancelledError:
-		if not entered:
+		if action == "dan" and not entered:
 			service.refund_author_quota(user.id)
 		raise
 	except Exception as error:
 		text = _error_text(error)
 		if text is None:
-			logger.exception("作者打包失败 link=%s", link)
+			logger.exception("打包失败 action=%s link=%s", action, link)
 			report_unhandled_error(update, context, error)
 			text = "生成文件失败，请稍后重试。"
 		await _tell(query, context, chat_id, text)
@@ -298,11 +319,12 @@ async def download(
 		await reply(update, context, "暂不支持该下载操作。")
 		return
 
-	# 作者整包未命中缓存：先回复再返回，抓取不占用这条 update
-	if user is not None and _background_author_pack(
+	# 作者整包 / 系列 zip 未命中缓存：先回复再返回，抓取不占用这条 update
+	if user is not None and _background_pack(
 			action, user, context, service, link):
-		await _enqueue_author_pack(
-			update, context, service=service, link=link, user=user)
+		await _enqueue_pack(
+			update, context, action=action, service=service,
+			link=link, user=user)
 		return
 
 	if query:
