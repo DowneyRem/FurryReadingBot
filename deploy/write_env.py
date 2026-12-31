@@ -4,6 +4,7 @@
 - 每个 KEY 只写一行，避免 dotenv 解析跨行值失败。
 - PIXIV_TOKENS、PIXIV_COOKIE：把换行 / 已有 || 统一成 ``a || b``。
 - PIXIV_API 空着时写成 app。app 必须有 PIXIV_TOKENS，web 必须有 PIXIV_COOKIE。
+- SHARE_MODE 空着时写成 prod。只能是 test / prod。
 - 值用双引号包裹，内部反斜杠与双引号转义。
 
 用法（远端工作目录为仓库根）::
@@ -24,6 +25,7 @@ KEYS = (
 	"PIXIV_TOKENS",
 	"PIXIV_COOKIE",
 	"PIXIV_API",
+	"SHARE_MODE",
 	"FURRY_READING",
 	"FURRY_NOVELS",
 	"TEST_CHANNEL",
@@ -33,6 +35,7 @@ KEYS = (
 	"WEBDAV_BASEURL",
 	"WEBDAV_USERNAME",
 	"WEBDAV_PASSWORD",
+	"WEBDAV_TEST_ROOT",
 )
 
 ALWAYS_REQUIRED = (
@@ -67,12 +70,15 @@ def main() -> int:
 	root = Path.cwd()
 	lines: list[str] = []
 	mode = ((os.environ.get("PIXIV_API") or "app").strip().lower() or "app")
+	share_mode = ((os.environ.get("SHARE_MODE") or "prod").strip().lower() or "prod")
 	for key in KEYS:
 		raw = os.environ.get(key, "") or ""
 		if key in {"PIXIV_COOKIE", "PIXIV_TOKENS"}:
 			raw = one_line_cookie(raw)
 		elif key == "PIXIV_API":
 			raw = mode
+		elif key == "SHARE_MODE":
+			raw = share_mode
 		lines.append(f"{key}={quote_env(raw)}")
 	path = root / ".env"
 	path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -91,8 +97,10 @@ def main() -> int:
 		missing.extend(["PIXIV_TOKENS", "PIXIV_COOKIE"])
 	elif mode not in {"app", "web", "auto"}:
 		missing.append("PIXIV_API")
+	if share_mode not in {"test", "prod"}:
+		missing.append(f"SHARE_MODE={share_mode!r}")
 	if missing:
-		print(".env 已写入，但以下必需项为空: " + ", ".join(missing), file=sys.stderr)
+		print(".env 已写入，但以下项不合格: " + ", ".join(missing), file=sys.stderr)
 		return 1
 	print(f"wrote {path} ({len(lines)} keys)", file=sys.stderr)
 	return 0
