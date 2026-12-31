@@ -55,8 +55,10 @@ class FakeExport:
 		self._result = result
 		self.calls: list[tuple] = []
 
-	async def __call__(self, year, half, month=None, quiet=False):
-		self.calls.append((year, half, month))
+	async def __call__(
+		self, year, half, month=None, quarter=None, quiet=False,
+	):
+		self.calls.append((year, half, month, quarter))
 		return self._result
 
 
@@ -65,6 +67,8 @@ class FakeExport:
 	("2026", pack_module.PackPeriod(2026)),
 	("26H1", pack_module.PackPeriod(2026, half=1)),
 	("2026H2", pack_module.PackPeriod(2026, half=2)),
+	("26s1", pack_module.PackPeriod(2026, quarter=1)),
+	("2026S4", pack_module.PackPeriod(2026, quarter=4)),
 	("2601", pack_module.PackPeriod(2026, month=1)),
 	("202601", pack_module.PackPeriod(2026, month=1)),
 	("2012", pack_module.PackPeriod(2020, month=12)),
@@ -75,7 +79,8 @@ def test_parse_period_accepts_valid_forms(text, expected) -> None:
 
 
 @pytest.mark.parametrize("text", [
-	"", "19", "51", "2613", "2026H0", "26H3", "abc", "2051", "20261",
+	"", "19", "51", "2613", "2026H0", "26H3", "26S0", "26S5",
+	"2026S9", "abc", "2051", "20261",
 ])
 def test_parse_period_rejects_invalid_forms(text) -> None:
 	assert pack_module.parse_period(text) is None
@@ -84,6 +89,8 @@ def test_parse_period_rejects_invalid_forms(text) -> None:
 def test_period_name_matches_cache_and_collection() -> None:
 	assert pack_module.PackPeriod(2026).name == "2026"
 	assert pack_module.PackPeriod(2026, half=1).name == "2026H1"
+	assert pack_module.PackPeriod(2026, quarter=1).name == "2026S1"
+	assert pack_module.PackPeriod(2026, quarter=1).title == "2026 第1季度"
 	assert pack_module.PackPeriod(2026, month=1).name == "202601"
 
 
@@ -111,7 +118,18 @@ def test_pack_empty_does_not_remember(tmp_path: Path) -> None:
 
 	assert result.empty is True
 	assert cache.items == {}
-	assert export.calls == [(2026, None, None)]
+	assert export.calls == [(2026, None, None, None)]
+
+
+def test_pack_passes_quarter_to_export(tmp_path: Path) -> None:
+	folder = tmp_path / "2026S1"
+	export = FakeExport(ExportResult(folder, folder, 0, (), 0))
+	service = pack_module.PackService(export_func=export, cache=FakeCache())
+
+	result = run(service.pack(pack_module.PackPeriod(2026, quarter=1)))
+
+	assert result.empty is True
+	assert export.calls == [(2026, None, None, 1)]
 
 
 def test_pack_too_large_is_marked(tmp_path: Path, monkeypatch) -> None:
@@ -153,6 +171,9 @@ def test_pack_success_and_remember_persistent(tmp_path: Path) -> None:
 	(pack_module.PackPeriod(2026, month=12), False),
 	(pack_module.PackPeriod(2026, half=1), True),
 	(pack_module.PackPeriod(2026, half=2), False),
+	(pack_module.PackPeriod(2026, quarter=1), True),
+	(pack_module.PackPeriod(2026, quarter=3), True),
+	(pack_module.PackPeriod(2026, quarter=4), False),
 	(pack_module.PackPeriod(2026), False),
 	(pack_module.PackPeriod(2025), True),
 ])
@@ -176,7 +197,8 @@ def test_remember_current_month_uses_one_day_ttl() -> None:
 	assert item.ttl_days == 1
 
 
-def test_cleanup_removes_folder_and_zip(tmp_path: Path) -> None:
+def test_cleanup_removes_zip_and_keeps_folder(tmp_path: Path) -> None:
+	"""月份目录留下，同一年再打更小的时间段时不用重新下载。"""
 	folder = tmp_path / "2026H1"
 	folder.mkdir()
 	(folder / "a.txt").write_text("x", encoding="utf-8")
@@ -192,7 +214,7 @@ def test_cleanup_removes_folder_and_zip(tmp_path: Path) -> None:
 	run(service.cleanup(result))
 
 	assert not archive.exists()
-	assert not folder.exists()
+	assert (folder / "a.txt").read_text(encoding="utf-8") == "x"
 
 
 def test_cleanup_keeps_folder_when_failed(tmp_path: Path) -> None:
@@ -219,7 +241,7 @@ def test_cleanup_keeps_folder_when_failed(tmp_path: Path) -> None:
 
 
 def test_pack_wraps_config_error() -> None:
-	async def broken(year, half, month=None, quiet=False):
+	async def broken(year, half, month=None, quarter=None, quiet=False):
 		raise RuntimeError("未配置 WEBDAV_BASEURL")
 
 	service = pack_module.PackService(
@@ -231,7 +253,7 @@ def test_pack_wraps_config_error() -> None:
 
 
 def test_pack_wraps_other_errors() -> None:
-	async def broken(year, half, month=None, quiet=False):
+	async def broken(year, half, month=None, quarter=None, quiet=False):
 		raise OSError("disk full")
 
 	service = pack_module.PackService(
@@ -246,7 +268,7 @@ def test_pack_rejects_concurrent_run() -> None:
 		started = asyncio.Event()
 		release = asyncio.Event()
 
-		async def slow_export(year, half, month=None, quiet=False):
+		async def slow_export(year, half, month=None, quarter=None, quiet=False):
 			started.set()
 			await release.wait()
 			return ExportResult(Path("x"), Path("x"))
@@ -269,7 +291,7 @@ def test_cached_pack_does_not_take_the_running_slot() -> None:
 	cache = FakeCache()
 	cache.set("pack:2026", "F1", file_name="2026.zip")
 
-	async def export(year, half, month=None, quiet=False):
+	async def export(year, half, month=None, quarter=None, quiet=False):
 		raise AssertionError("命中缓存不应导出")
 
 	service = pack_module.PackService(export_func=export, cache=cache)
@@ -288,7 +310,7 @@ def test_locked_pack_keeps_slot_until_caller_releases(tmp_path: Path) -> None:
 	archive = tmp_path / "2026.zip"
 	archive.write_bytes(b"zip")
 
-	async def export(year, half, month=None, quiet=False):
+	async def export(year, half, month=None, quarter=None, quiet=False):
 		return ExportResult(archive, tmp_path, downloaded=1)
 
 	service = pack_module.PackService(export_func=export, cache=FakeCache())
@@ -448,10 +470,16 @@ def test_pack_command_without_args_sends_buttons(monkeypatch) -> None:
 	run(pack_handler.pack(update, context))
 
 	_, kwargs = update.effective_message.replies[0]
-	buttons = kwargs["reply_markup"].inline_keyboard[0]
+	rows = kwargs["reply_markup"].inline_keyboard
 	year = utc_now().year
-	assert [b.callback_data for b in buttons] == [
-		f"pk;{year}", f"pk;{year}H1", f"pk;{year}H2"]
+	assert [[b.text for b in row] for row in rows] == [
+		[str(year), f"{year}H1", f"{year}H2"],
+		[f"{year}S1", f"{year}S2", f"{year}S3", f"{year}S4"],
+	]
+	assert [[b.callback_data for b in row] for row in rows] == [
+		[f"pk;{year}", f"pk;{year}H1", f"pk;{year}H2"],
+		[f"pk;{year}S1", f"pk;{year}S2", f"pk;{year}S3", f"pk;{year}S4"],
+	]
 
 
 def test_pack_command_rejects_bad_period(monkeypatch) -> None:

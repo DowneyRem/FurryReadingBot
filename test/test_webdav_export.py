@@ -86,15 +86,21 @@ CONFIG = WebDAVConfig(
 )
 
 
-def test_month_range_for_half_and_full_year() -> None:
+def test_month_range_for_half_quarter_and_full_year() -> None:
 	assert month_range(1) == [1, 2, 3, 4, 5, 6]
 	assert month_range(2) == [7, 8, 9, 10, 11, 12]
+	assert month_range(None, 1) == [1, 2, 3]
+	assert month_range(None, 2) == [4, 5, 6]
+	assert month_range(None, 3) == [7, 8, 9]
+	assert month_range(None, 4) == [10, 11, 12]
 	assert month_range(None) == list(range(1, 13))
 
 
 def test_collection_name_uses_year_and_half() -> None:
 	assert collection_name(2026, 1) == "2026H1"
 	assert collection_name(2026, 2) == "2026H2"
+	assert collection_name(2026, None, quarter=1) == "2026S1"
+	assert collection_name(2026, None, month=1) == "202601"
 	assert collection_name(2026, None) == "2026"
 
 
@@ -214,6 +220,79 @@ def test_export_downloads_concurrently(tmp_path: Path) -> None:
 
 	assert result.downloaded == 6
 	assert 1 < clients[0].max_active <= 3
+
+
+def test_export_reuses_year_files_for_half(tmp_path: Path) -> None:
+	"""先有全年目录时，再打上半年不再下载已有的那个月。"""
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	source = tmp_path / "2026" / "01" / "a01.txt"
+	source.parent.mkdir(parents=True)
+	source.write_bytes(FakeClient.content(remote))
+
+	clients, factory = make_factory()
+	result = run(export(
+		2026, 1, tmp_path, config=CONFIG, client_factory=factory))
+
+	target = result.folder / "01" / "a01.txt"
+	assert result.downloaded == 5
+	assert result.skipped == 1
+	assert remote not in clients[0].downloads
+	assert target.read_bytes() == source.read_bytes()
+	assert target.stat().st_ino == source.stat().st_ino
+	assert source.exists()
+
+
+def test_export_reuses_month_files_for_quarter(tmp_path: Path) -> None:
+	"""单月目录里的 1 月，打第 1 季度时直接接过来。"""
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	source = tmp_path / "202601" / "01" / "a01.txt"
+	source.parent.mkdir(parents=True)
+	source.write_bytes(FakeClient.content(remote))
+
+	clients, factory = make_factory()
+	result = run(export(
+		2026, None, tmp_path, quarter=1,
+		config=CONFIG, client_factory=factory))
+
+	assert result.folder == tmp_path / "2026S1"
+	assert result.downloaded == 2
+	assert result.skipped == 1
+	assert remote not in clients[0].downloads
+	assert clients[0].list_calls == [
+		f"兽人小说/小说/2026/{month:02d}" for month in (1, 2, 3)
+	]
+
+
+def test_export_force_does_not_reuse_or_delete_other_periods(tmp_path: Path) -> None:
+	"""--force 只重下本次目录，全年里已经有的文件还在。"""
+	remote = "兽人小说/小说/2026/01/a01.txt"
+	source = tmp_path / "2026" / "01" / "a01.txt"
+	source.parent.mkdir(parents=True)
+	source.write_bytes(FakeClient.content(remote))
+
+	clients, factory = make_factory()
+	result = run(export(
+		2026, 1, tmp_path, force=True,
+		config=CONFIG, client_factory=factory))
+
+	assert result.downloaded == 6
+	assert result.skipped == 0
+	assert remote in clients[0].downloads
+	assert source.read_bytes() == FakeClient.content(remote)
+	assert source.stat().st_ino != (result.folder / "01" / "a01.txt").stat().st_ino
+
+
+def test_export_month_lists_only_that_month(tmp_path: Path) -> None:
+	clients, factory = make_factory()
+
+	result = run(export(
+		2026, None, tmp_path, month=1,
+		config=CONFIG, client_factory=factory))
+
+	assert result.folder == tmp_path / "202601"
+	assert result.downloaded == 1
+	assert clients[0].list_calls == ["兽人小说/小说/2026/01"]
+	assert (result.folder / "01" / "a01.txt").is_file()
 
 
 def test_export_logs_download_failure(tmp_path: Path, caplog) -> None:
