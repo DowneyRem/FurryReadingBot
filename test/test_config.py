@@ -75,6 +75,12 @@ def test_author_daily_cap_ignores_share_bonus(monkeypatch) -> None:
 	assert config.author_daily_cap(member=True) == 1
 
 
+def test_read_share_mode_defaults_and_normalizes() -> None:
+	assert config.read_share_mode(None) == "prod"
+	assert config.read_share_mode("  ") == "prod"
+	assert config.read_share_mode("Test") == "test"
+
+
 def test_unknown_share_mode_is_rejected(monkeypatch) -> None:
 	errors = configure(monkeypatch, SHARE_MODE="staging")
 	assert any("SHARE_MODE 只能是" in error for error in errors)
@@ -90,7 +96,15 @@ def test_prod_requires_each_channel(monkeypatch) -> None:
 
 def test_test_mode_only_needs_test_channel(monkeypatch) -> None:
 	assert configure(
-		monkeypatch, SHARE_MODE="test", TEST_CHANNEL="-1001") == []
+		monkeypatch, SHARE_MODE="test", TEST_CHANNEL="-1001",
+		WEBDAV_TEST_ROOT="") == []
+
+
+def test_test_root_cannot_match_production_root(monkeypatch) -> None:
+	errors = configure(
+		monkeypatch, SHARE_MODE="test", TEST_CHANNEL="-1001",
+		WEBDAV_TEST_ROOT=config.WEBDAV_ROOT)
+	assert any("WEBDAV_TEST_ROOT 不能与生产根目录相同" in error for error in errors)
 
 
 def test_webdav_is_optional(monkeypatch) -> None:

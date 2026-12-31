@@ -84,6 +84,37 @@ def test_archive_official_falls_back_to_get_file(monkeypatch, tmp_path: Path) ->
 	assert not Path(fake.uploaded[0]).exists()
 
 
+def test_archive_official_skips_production_disk_in_test_mode(
+	monkeypatch, tmp_path: Path,
+) -> None:
+	"""SHARE_MODE=test 且没有单独根目录时，不取文件、不上传。"""
+	import config
+
+	monkeypatch.setattr(config, "SHARE_MODE", "test")
+	monkeypatch.setattr(config, "WEBDAV_BASEURL", "https://dav.example.com/dav")
+	monkeypatch.setattr(config, "WEBDAV_TEST_ROOT", "")
+	monkeypatch.setattr(config, "WEBDAV_ROOT", "兽人小说")
+	local = tmp_path / "a.txt"
+	local.write_text("正文", encoding="utf-8")
+	calls: list[str] = []
+
+	class Bot:
+		async def get_file(self, file_id: str):
+			calls.append(file_id)
+			raise AssertionError("test mode must not download the file")
+
+	class Context:
+		bot = Bot()
+
+	run(share_module.archive_official(
+		None, Context(),
+		file_id="FILE_ID", filename="a.txt", item_id="1",
+		local_path=str(local)))
+
+	assert calls == []
+	assert local.exists()
+
+
 def test_archive_official_skips_when_no_source(monkeypatch) -> None:
 	fake = FakeWebDAV()
 	monkeypatch.setattr(share_module, "WebDAVService", lambda: fake)

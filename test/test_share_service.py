@@ -294,7 +294,7 @@ def test_test_mode_uses_test_channel(monkeypatch, tmp_path) -> None:
 
 
 def test_default_mode_follows_config(tmp_path) -> None:
-	"""不显式给 mode 时按 config.SHARE_MODE 走：常量改了行为要能说清。"""
+	"""不显式给 mode 时按 config.SHARE_MODE 走：环境变量改了行为要能说清。"""
 	service, _cache, _records = make_service(tmp_path, channels=None)
 
 	assert service.mode == share_service_module.SHARE_MODE
