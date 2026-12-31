@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import tomllib
+
 import pytest
 
 import sources.tags as tags_module
@@ -229,6 +231,59 @@ def test_tag_can_turn_off_prefix_or_suffix() -> None:
 		},
 	})
 	assert any("body_prefix" in error for error in bad.errors)
+	plain = Vocabulary(tomllib.loads(
+		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+		'[Furry]\ngroup = "species"\norder = 10\naliases = ["兽人"]\n\n'
+		'[WereWolf]\ngroup = "species"\norder = 20\nparents = ["Furry"]\n'
+		'aliases = ["狼人", "猫熊兽人"]\n'
+	))
+	plain_terms = dict(body_furry_terms(plain, simplify=False))
+	assert "狼人" in plain_terms
+	assert "黑狼人" not in plain_terms
+	assert "狼人兽" not in plain_terms
+	assert "黑猫熊兽人" not in plain_terms
+	opened = Vocabulary(tomllib.loads(
+		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
+		'[Furry]\ngroup = "species"\norder = 10\naliases = ["兽人"]\n\n'
+		'[WereWolf]\ngroup = "species"\norder = 20\nparents = ["Furry"]\n'
+		'aliases = ["狼人", "猫熊兽人"]\n'
+		'body_prefix = true\nbody_suffix = true\n'
+	))
+	assert opened.errors == []
+	opened_terms = dict(body_furry_terms(opened, simplify=False))
+	assert "黑狼人" in opened_terms
+	assert "狼人兽" in opened_terms
+	assert "狼人身" in opened_terms
+	assert "狼人人" not in opened_terms
+	assert "黑猫熊兽人" in opened_terms
+	assert "猫熊兽人兽" in opened_terms
+
+
+def test_two_char_keeps_only_the_side_a_single_char_does_not_cover() -> None:
+	"""红狮盖住红狮子；狮兽人盖不住狮子兽人。虎兽人盖住老虎兽人；红虎盖不住红老虎。"""
+	vocab = Vocabulary({
+		"meta": {"schema": 2, "match": "casefold"},
+		"Furry": {"group": "species", "order": 10, "aliases": ["兽人"]},
+		"Lion": {
+			"group": "species", "order": 20, "parents": ["Furry"],
+			"aliases": ["狮", "狮子"],
+		},
+		"Tiger": {
+			"group": "species", "order": 30, "parents": ["Furry"],
+			"aliases": ["虎", "老虎"],
+		},
+	})
+	terms = dict(body_furry_terms(vocab, simplify=False))
+	assert "红狮" in terms
+	assert "红狮子" not in terms
+	assert "狮兽人" in terms
+	assert "狮子兽人" in terms
+	assert "狮子" in terms
+	assert "红虎" in terms
+	assert "红老虎" in terms
+	assert "虎兽人" in terms
+	assert "老虎兽人" not in terms
+	assert "老虎" in terms
 
 
 def test_traditional_and_japanese_fold_into_simplified() -> None:
