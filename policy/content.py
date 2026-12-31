@@ -173,6 +173,7 @@ def _body_terms(
 	found = _collect_body_terms(vocab)
 	if use_simplify:
 		found = _simplify_terms(found)
+	found = _drop_covered_compounds(found)
 	ordered = tuple(sorted(found.values(), key=lambda item: (-len(item.needle), item.needle)))
 	_TERM_CACHE.setdefault(vocab, {})[use_simplify] = ordered
 	return ordered
@@ -227,6 +228,33 @@ def _simplify_terms(found: dict[str, BodyTerm]) -> dict[str, BodyTerm]:
 			BodyTerm(needle, _term_tier(needle) or item.tier, item.origin, item.tag, source),
 		)
 	return folded
+
+
+def _drop_covered_compounds(found: dict[str, BodyTerm]) -> dict[str, BodyTerm]:
+	"""两字词只丢掉已经被单字词盖住的一侧。
+
+	``红狮`` 在 ``红狮子`` 里，前缀不必再生成。``狮兽人`` 不在 ``狮子兽人`` 里，后缀留下。
+	``虎兽人`` 在 ``老虎兽人`` 里，后缀不必再生成。``红虎`` 不在 ``红老虎`` 里，前缀留下。
+	"""
+	prefix_chars: set[str] = set()
+	suffix_chars: set[str] = set()
+	for item in found.values():
+		if len(item.source) != 1 or not _cjk_text(item.source):
+			continue
+		if item.origin == "prefix":
+			prefix_chars.add(item.source)
+		elif item.origin == "suffix":
+			suffix_chars.add(item.source)
+	kept: dict[str, BodyTerm] = {}
+	for needle, item in found.items():
+		source = item.source
+		if len(source) == 2 and _cjk_text(source):
+			if item.origin == "prefix" and source[0] in prefix_chars:
+				continue
+			if item.origin == "suffix" and source[1] in suffix_chars:
+				continue
+		kept[needle] = item
+	return kept
 
 
 def _cjk_text(surface: str) -> bool:
