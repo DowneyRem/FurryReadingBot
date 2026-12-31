@@ -228,7 +228,7 @@ async def _finish_pack(
 		except Exception:
 			logger.warning("写入打包缓存失败", exc_info=True)
 
-	# 有失败文件时 cleanup 只删 zip，保留目录（含 .part）供续传
+	# 只删 zip。月份目录留下，同一年再打其他时间段时直接复用
 	await _cleanup(result)
 	text = SUCCESS.format(title=period.title)
 	if result.failed:
@@ -239,7 +239,7 @@ async def _finish_pack(
 
 
 async def _cleanup(result) -> None:
-	"""删除本地产物；失败只记日志，不影响已发送的结果。"""
+	"""删除本地 zip；失败只记日志，不影响已发送的结果。"""
 	try:
 		await get_pack_service().cleanup(result)
 	except Exception:

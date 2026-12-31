@@ -14,7 +14,8 @@ Telegram 上传与提示留在 handler（本模块不 import telegram）。
 
 缓存：成功后由调用方 ``remember()`` 写入 ``pack:<名称>``：
 已经走完的时间段永久有效；当前时间段（还在新增文件）只留 `CURRENT_PERIOD_TTL_DAYS`，
-过期后可重新打包。上传成功后由 handler 调 ``cleanup()`` 删除本地产物。
+过期后可重新打包。上传成功后由 handler 调 ``cleanup()`` 只删 zip，
+月份目录留下，同一年再打更小的时间段时直接复用。
 """
 
 from __future__ import annotations
@@ -304,11 +305,14 @@ class PackService:
 		self._cache.delete(period.cache_key)
 
 	async def cleanup(self, result: PackResult) -> None:
-		"""删除本地产物：有失败文件时只删 zip，保留目录（含 .part）。"""
+		"""只删 zip。有小说的月份目录留下，同一年再打其他时间段时复用。
+
+		一次文件都没有的空目录删掉。有失败文件时目录（含 ``.part``）也留下。
+		"""
 		targets = []
-		if result.path is not None:
+		if result.path is not None and result.path != result.folder:
 			targets.append(result.path)
-		if result.folder is not None and not result.failed:
+		if result.folder is not None and result.empty and not result.failed:
 			targets.append(result.folder)
 		if targets:
 			await remove_file(targets)
