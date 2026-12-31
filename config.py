@@ -61,7 +61,11 @@ SHARE_SCORE_THRESHOLD = 6.5
 CONCURRENT_UPDATES = 8
 # 作者整包（dan）未命中缓存时脱离当前 update，在后台打包。
 # 同时进行的个数与上面的 update 并发分开：1 = 同时只打一个，避免叠乘打满 Pixiv。
+# 系列 zip 另有名额，不要把这里调高，否则两条后台抓取会叠在一起打 Pixiv。
 AUTHOR_PACK_CONCURRENCY = 1
+# 系列 zip（dsz）未命中缓存时同样脱离当前 update。名额与作者整包分开，也是 1：
+# 脱离 update 之后不能再靠 CONCURRENT_UPDATES 封顶。
+SERIES_ZIP_CONCURRENCY = 1
 
 
 # 时间参数：storage 里的 TTL / 冷却 / 有效期 -----
