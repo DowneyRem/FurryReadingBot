@@ -224,6 +224,14 @@ def get_series_zip_limiter() -> PackSlotLimiter:
 	return _series_zip_limiter
 
 
+def refund_interrupted_author_packs() -> int:
+	"""启动时退回没做完的作者整包扣次。不续跑，也不另起进程。"""
+	count = get_download_quotas().refund_unfinished()
+	if count:
+		logger.info("启动退回未完成的作者打包次数：%s", count)
+	return count
+
+
 def _lock_for(link: str) -> asyncio.Lock:
 	"""取该链接在当前事件循环上的锁。"""
 	loop = asyncio.get_running_loop()
@@ -668,6 +676,10 @@ class DownloadService:
 				if artifact.cleanup and artifact.path is not None:
 					self._schedule_discard(
 						artifact.path, artifact.cache_key, LOCAL_FILE_KEEP_SECONDS)
+			if owns_quota:
+				# 文件已经交给用户：留下扣次，清掉未完成标记。
+				# 进程若在这之前被杀掉，启动时会把这笔当天扣次退回。
+				self.quotas.complete(user_id or "")
 			return DownloadOutcome(artifact=artifact)
 		except BaseException:
 			# 抓取 / 落盘 / 上传失败，以及任务被取消，都不该占用当天额度
