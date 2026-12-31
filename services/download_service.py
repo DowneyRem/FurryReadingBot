@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Literal
 
-from config import AUTHOR_PACK_CONCURRENCY, LOCAL_FILE_KEEP_SECONDS
+from config import (
+	AUTHOR_PACK_CONCURRENCY,
+	LOCAL_FILE_KEEP_SECONDS,
+	SERIES_ZIP_CONCURRENCY,
+)
 from sources import (
 	fetch as sources_fetch,
 	resolve_link as sources_resolve_link,
@@ -179,15 +183,16 @@ _locks: dict[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = {}
 _held: ContextVar[frozenset[str]] = ContextVar("download_held_locks", default=frozenset())
 
 
-class AuthorPackLimiter:
-	"""作者整包同时进行的个数。事件循环单线程，计数即可，不绑定某个循环。"""
+class PackSlotLimiter:
+	"""后台打包同时进行的个数。事件循环单线程，计数即可，不绑定某个循环。"""
 
-	def __init__(self) -> None:
+	def __init__(self, limit: Callable[[], int]) -> None:
+		self._limit = limit
 		self.running = 0
 
 	def try_acquire(self) -> bool:
 		"""占一个名额。已满返回 False，调用方不要开始打包。"""
-		limit = AUTHOR_PACK_CONCURRENCY
+		limit = self._limit()
 		if limit < 1:
 			limit = 1
 		if self.running >= limit:
@@ -205,12 +210,18 @@ class AuthorPackLimiter:
 		self.running = 0
 
 
-_author_pack_limiter = AuthorPackLimiter()
+_author_pack_limiter = PackSlotLimiter(lambda: AUTHOR_PACK_CONCURRENCY)
+_series_zip_limiter = PackSlotLimiter(lambda: SERIES_ZIP_CONCURRENCY)
 
 
-def get_author_pack_limiter() -> AuthorPackLimiter:
-	"""进程内唯一的作者整包限流。"""
+def get_author_pack_limiter() -> PackSlotLimiter:
+	"""进程内唯一的作者整包限流。与系列 zip 的名额分开，同时只打 1 个。"""
 	return _author_pack_limiter
+
+
+def get_series_zip_limiter() -> PackSlotLimiter:
+	"""进程内唯一的系列 zip 限流。不占用作者整包的名额。"""
+	return _series_zip_limiter
 
 
 def _lock_for(link: str) -> asyncio.Lock:
@@ -538,6 +549,22 @@ class DownloadService:
 		if not item_id:
 			return False
 		cache_key = FileCacheStore.make_key("author", item_id, "zip")
+		return self.cache.get_valid(cache_key) is not None
+
+
+	def has_cached_series_zip(self, link: str) -> bool:
+		"""系列 zip 是否已有可复用缓存。只查本地，不抓网络。
+
+		按钮若带的是单篇链接，系列 ID 不在链接里，这里视为未命中。
+		后台任务里的 ``deliver`` 会再解析；真有缓存时很快就能发出。
+		"""
+		source = self._resolve_source(link)
+		if source is None or not source.is_series_link(link):
+			return False
+		item_id = get_id(link)
+		if not item_id:
+			return False
+		cache_key = FileCacheStore.make_key("series", item_id, "zip")
 		return self.cache.get_valid(cache_key) is not None
 
 
