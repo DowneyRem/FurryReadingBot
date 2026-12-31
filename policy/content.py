@@ -13,6 +13,9 @@
 ``龙穴``、``虎穴`` 没有风水或成语那种用法，保留。西方狼人小说和兽人里的狼
 用的是同一批词（狼人、黑狼），词表分不开，不再单独抬高门槛。
 
+``SIMPLIFY_BODY_TERMS`` 默认开：词和正文都先过 OpenCC ``jp2t``、``t2s``，收成
+简体再匹配。同一份词表只算一次，留在内存里。关掉则繁简日文各算各的。
+
 只看前 ``BODY_SCAN_CHARS`` 字。每 ``BODY_WINDOW_CHARS`` 字里，同一个词最多算
 1 次；这个词要落在两段里。正文不足两段时，同一个词出现两次即可。不同的词
 不累加。次数不够、词表不可用、或正文不在手边时返回否，分享仍进中转。
@@ -24,6 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+import weakref
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -39,6 +43,8 @@ BODY_SCAN_CHARS = 50_000
 BODY_WINDOW_CHARS = 2_000
 # 全文够长时，同一个词要出现在这么多段不同的窗口里。
 BODY_WINDOW_HITS = 2
+# 默认把繁体、日文汉字收成简体。词表和正文走同一套 jp2t → t2s。
+SIMPLIFY_BODY_TERMS = True
 
 # 简体、繁体、日文共用的颜色和体型前缀。胶只做前缀（胶龙），不做种族词干，
 # 否则「黑胶」会被当成种族。
@@ -76,9 +82,14 @@ class BodyTerm(NamedTuple):
 	source: str
 
 
-def format_body_furry_terms(vocab: Vocabulary) -> str:
+def format_body_furry_terms(
+	vocab: Vocabulary,
+	*,
+	simplify: bool | None = None,
+) -> str:
 	"""给人看的小词表 Markdown。扫描不读这个文件，改词请改 ``tags.toml``。"""
-	kept = _body_terms(vocab)
+	use_simplify = _use_simplify(simplify)
+	kept = _body_terms(vocab, simplify=use_simplify)
 	lines = [
 		"# 正文小词表",
 		"",
@@ -99,7 +110,8 @@ def format_body_furry_terms(vocab: Vocabulary) -> str:
 		"",
 		(
 			f"本表共 {len(kept)} 条。"
-			"包括带「兽 / 福瑞 / kemono / furry」的别名、颜色前缀（黑龙、白狼）、"
+			+ ("已收成简体。" if use_simplify else "")
+			+ "包括带「兽 / 福瑞 / kemono / furry」的别名、颜色前缀（黑龙、白狼）、"
 			"「兽 / 人 / 族」、「身 / 爪 / 根 / 棒 / 穴」，以及两个字以上的动物名（老虎、狐狸）。"
 			"单字不收。头、吻、尾、蹄不收。龙穴、虎穴保留。"
 			"表名（如 `FurryCore`）也不是词。"
@@ -121,8 +133,53 @@ def format_body_furry_terms(vocab: Vocabulary) -> str:
 	return "\n".join(lines).rstrip() + "\n"
 
 
-def _body_terms(vocab: Vocabulary) -> tuple[BodyTerm, ...]:
-	"""正文候选，长的在前。显式别名优先于后来推出来的同形词。"""
+# 每个 Vocabulary 一份。tags.toml 热加载会换成新对象，这里的旧份随之丢掉。
+_TERM_CACHE: weakref.WeakKeyDictionary[
+	Vocabulary, dict[bool, tuple[BodyTerm, ...]]
+] = weakref.WeakKeyDictionary()
+
+
+def _use_simplify(simplify: bool | None) -> bool:
+	return SIMPLIFY_BODY_TERMS if simplify is None else simplify
+
+
+@lru_cache(maxsize=1)
+def _opencc_pair() -> tuple[object, object]:
+	"""进程里只建一次。jp2t 把日文汉字收成繁体，t2s 再收成简体。"""
+	import opencc
+
+	return opencc.OpenCC("jp2t"), opencc.OpenCC("t2s")
+
+
+def simplify_han(text: str) -> str:
+	"""``jp2t`` 然后 ``t2s``。转换器只在第一次调用时加载。"""
+	jp2t, t2s = _opencc_pair()
+	return t2s.convert(jp2t.convert(text))  # type: ignore[attr-defined]
+
+
+def _body_terms(
+	vocab: Vocabulary,
+	*,
+	simplify: bool | None = None,
+) -> tuple[BodyTerm, ...]:
+	"""正文候选，长的在前。显式别名优先于后来推出来的同形词。
+
+	同一份词表、同一个开关只算一次，之后用内存里的结果。
+	"""
+	use_simplify = _use_simplify(simplify)
+	cached = _TERM_CACHE.get(vocab)
+	if cached is not None and use_simplify in cached:
+		return cached[use_simplify]
+	found = _collect_body_terms(vocab)
+	if use_simplify:
+		found = _simplify_terms(found)
+	ordered = tuple(sorted(found.values(), key=lambda item: (-len(item.needle), item.needle)))
+	_TERM_CACHE.setdefault(vocab, {})[use_simplify] = ordered
+	return ordered
+
+
+def _collect_body_terms(vocab: Vocabulary) -> dict[str, BodyTerm]:
+	"""展开前的正文候选。显式别名先占位，后来的同形词不覆盖。"""
 	found: dict[str, BodyTerm] = {}
 	for item in vocab.furry_mention_aliases():
 		tier = _term_tier(item.needle)
@@ -146,8 +203,22 @@ def _body_terms(vocab: Vocabulary) -> tuple[BodyTerm, ...]:
 				if word in found or word in _BLOCKED_TERMS or len(word) < 2:
 					continue
 				found[word] = BodyTerm(word, _term_tier(word) or "race", origin, name, stem)
-	ordered = sorted(found.values(), key=lambda item: (-len(item.needle), item.needle))
-	return tuple(ordered)
+	return found
+
+
+def _simplify_terms(found: dict[str, BodyTerm]) -> dict[str, BodyTerm]:
+	"""收成简体。先进入表的写法留下，繁体和日文并进去，不再各算一条。"""
+	folded: dict[str, BodyTerm] = {}
+	for item in found.values():
+		needle = simplify_han(item.needle)
+		if needle in _BLOCKED_TERMS or len(needle) < 2:
+			continue
+		source = simplify_han(item.source) if item.source else item.source
+		folded.setdefault(
+			needle,
+			BodyTerm(needle, _term_tier(needle) or item.tier, item.origin, item.tag, source),
+		)
+	return folded
 
 
 def _cjk_stem(surface: str) -> bool:
@@ -245,23 +316,33 @@ def _show_alias(item: BodyTerm) -> str:
 	return needle
 
 
-def body_furry_rows(vocab: Vocabulary) -> tuple[tuple[str, str, str], ...]:
+def body_furry_rows(
+	vocab: Vocabulary,
+	*,
+	simplify: bool | None = None,
+) -> tuple[tuple[str, str, str], ...]:
 	"""``((归一写法, "identity" | "anthro" | "race", 来源), ...)``，长的在前。"""
-	return tuple((item.needle, item.tier, item.origin) for item in _body_terms(vocab))
+	terms = _body_terms(vocab, simplify=simplify)
+	return tuple((item.needle, item.tier, item.origin) for item in terms)
 
 
-def body_furry_terms(vocab: Vocabulary) -> tuple[tuple[str, str], ...]:
+def body_furry_terms(
+	vocab: Vocabulary,
+	*,
+	simplify: bool | None = None,
+) -> tuple[tuple[str, str], ...]:
 	"""小词表 → ``((归一写法, "identity" | "anthro"), ...)``，长的在前。
 
 	长的在前是为了扫描时先吃掉「兽人小说」，不要再把里面的「兽人」计一次。
 	"""
-	return tuple((needle, tier) for needle, tier, _origin in body_furry_rows(vocab))
+	return tuple((needle, tier) for needle, tier, _origin in body_furry_rows(vocab, simplify=simplify))
 
 
 def body_suggests_furry(
 	text: str | None,
 	*,
 	vocab: Vocabulary | None = None,
+	simplify: bool | None = None,
 ) -> bool:
 	"""正文开头是否足以视为兽人小说。
 
@@ -278,10 +359,13 @@ def body_suggests_furry(
 		except Exception:
 			logger.debug("正文兽人判定时词表不可用，不视为兽人", exc_info=True)
 			return False
-	terms = body_furry_terms(vocabulary)
+	use_simplify = _use_simplify(simplify)
+	terms = body_furry_terms(vocabulary, simplify=use_simplify)
 	if not terms:
 		return False
 	folded = _fold_body(str(text))[:BODY_SCAN_CHARS]
+	if use_simplify:
+		folded = simplify_han(folded)
 	if not folded:
 		return False
 	use_windows = len(folded) >= BODY_WINDOW_CHARS * BODY_WINDOW_HITS

@@ -8,6 +8,7 @@ dependencies = [
     "aiofiles>=25.1.0",
     "aiohttp>=3.14.5",
     "httpx>=0.28.1",
+    "opencc>=1.4.2",
     "pixivpy3>=3.7.5",
     "python-dotenv>=1.2.4",
     "python-telegram-bot>=22.8",
