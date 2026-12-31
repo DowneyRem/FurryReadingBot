@@ -8,6 +8,9 @@
 列表 / 下载属于本地导出脚本（`script/webdav_export.py`），不经过这里。
 
 本模块不 import telegram，便于单测；配置在构造时从 `config` 读。
+
+``load_config`` 始终是生产根目录，供导出 / ``/pack`` 读取。
+分享上传走 ``load_archive_config``：``SHARE_MODE=test`` 时不写生产根目录。
 """
 
 from __future__ import annotations
@@ -24,6 +27,9 @@ from infra.webdav import WebDAVClient, WebDAVConfig, join_path
 
 logger = logging.getLogger(__name__)
 
+# 测试模式跳过生产网盘时只记一次，避免每次分享都打同一行
+_logged_test_skip = False
+
 
 @dataclass(frozen=True)
 class WebDAVResult:
@@ -34,23 +40,50 @@ class WebDAVResult:
 	detail: str = ""
 
 
-def load_config() -> WebDAVConfig | None:
-	"""按当前 ``config`` 构造单网盘配置；未配置返回 ``None``。"""
-	from config import (
-		WEBDAV_BASEURL,
-		WEBDAV_PASSWORD,
-		WEBDAV_ROOT,
-		WEBDAV_USERNAME,
-	)
+def _build(root: str) -> WebDAVConfig | None:
+	"""按当前凭据构造配置；没配地址或根目录时返回 ``None``。"""
+	from config import WEBDAV_BASEURL, WEBDAV_PASSWORD, WEBDAV_USERNAME
 
-	if not WEBDAV_BASEURL:
+	if not WEBDAV_BASEURL or not root:
 		return None
 	return WebDAVConfig(
 		base_url=WEBDAV_BASEURL,
 		username=WEBDAV_USERNAME,
 		password=WEBDAV_PASSWORD,
-		root=WEBDAV_ROOT,
+		root=root,
 	)
+
+
+def load_config() -> WebDAVConfig | None:
+	"""生产根目录。导出与 ``/pack`` 读长期区，不随 ``SHARE_MODE`` 改根。"""
+	from config import WEBDAV_ROOT
+
+	return _build(WEBDAV_ROOT)
+
+
+def load_archive_config() -> WebDAVConfig | None:
+	"""分享归档配置。
+
+	``prod`` 写生产根目录。``test`` 只在配置了不同的 ``WEBDAV_TEST_ROOT``
+	时上传到那个根；否则返回 ``None``，不写生产网盘。
+	"""
+	global _logged_test_skip
+	from config import SHARE_MODE, WEBDAV_BASEURL, WEBDAV_ROOT, WEBDAV_TEST_ROOT
+
+	if SHARE_MODE != "test":
+		return load_config()
+	if (
+		not WEBDAV_BASEURL
+		or not WEBDAV_TEST_ROOT
+		or WEBDAV_TEST_ROOT == WEBDAV_ROOT
+	):
+		if WEBDAV_BASEURL and not _logged_test_skip:
+			logger.info(
+				"SHARE_MODE=test，跳过 WebDAV 归档，不写生产根目录 %s",
+				WEBDAV_ROOT)
+			_logged_test_skip = True
+		return None
+	return _build(WEBDAV_TEST_ROOT)
 
 
 class WebDAVService:
@@ -64,7 +97,7 @@ class WebDAVService:
 		now: datetime | None = None,
 		official_dir: str | None = None,
 	) -> None:
-		self._config = config if config is not None else load_config()
+		self._config = config if config is not None else load_archive_config()
 		self._factory = client_factory
 		self._now = now
 		from config import WEBDAV_OFFICIAL_DIR
