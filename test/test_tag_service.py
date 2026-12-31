@@ -55,13 +55,14 @@ def test_body_furry_terms_exported_beside_vocabulary(
 	exported = tmp_path / "FurryTerms.md"
 	text = exported.read_text(encoding="utf-8")
 	assert "兽人" in text
+	assert "已收成简体" in text
 	assert "新兽人别名" not in text
 
 	vocab_path = tmp_path / "tags.toml"
 	vocab_path.write_text(
 		'[meta]\nschema = 2\nmatch = "casefold"\n\n'
 		'[Furry]\ngroup = "species"\norder = 10\n'
-		'aliases = ["兽人", "新兽人别名"]\n',
+		'aliases = ["兽人", "獸人", "新兽人别名"]\n',
 		encoding="utf-8",
 	)
 	# conftest 把 sources.tags.get_vocabulary 换成了样例词表；
@@ -71,6 +72,7 @@ def test_body_furry_terms_exported_beside_vocabulary(
 
 	updated = exported.read_text(encoding="utf-8")
 	assert "新兽人别名" in updated
+	assert "獸人" not in updated
 	assert "\n## Furry\n" in updated
 	assert "- 原文：" in updated
 

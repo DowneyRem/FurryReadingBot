@@ -12,6 +12,7 @@ from policy.content import (
 	BODY_SCAN_CHARS,
 	BODY_WINDOW_CHARS,
 	BODY_WINDOW_HITS,
+	_body_terms,
 	body_furry_terms,
 	body_suggests_furry,
 	format_body_furry_terms,
@@ -152,6 +153,7 @@ def test_export_text_lists_each_tier() -> None:
 	assert "dragonborn兽人" not in text
 	assert "furrycore" not in text
 	assert "不要手改" in text
+	assert "已收成简体" in text
 	assert "\n龙\n" not in text
 
 
@@ -187,6 +189,22 @@ def test_werewolf_uses_the_same_bar() -> None:
 	assert body_suggests_furry("龙穴" * 2, vocab=vocab)
 	assert body_suggests_furry("虎穴" * 2, vocab=vocab)
 	assert not body_suggests_furry("龙头" * 8, vocab=vocab)
+
+
+def test_traditional_and_japanese_fold_into_simplified() -> None:
+	"""默认收成简体：龍兽和龙兽算同一个词。关掉开关则各算各的。"""
+	vocab = _vocab()
+	vocab.tags["Dragon"]["aliases"].append("龍")
+	gap = "的" * BODY_WINDOW_CHARS
+	assert body_suggests_furry("龍兽" + gap + "龙兽" + gap, vocab=vocab)
+	assert body_suggests_furry("獣人" * 2, vocab=vocab)
+	assert not body_suggests_furry("龍兽" + gap + "龙兽" + gap, vocab=vocab, simplify=False)
+	terms = dict(body_furry_terms(vocab))
+	text = format_body_furry_terms(vocab)
+	assert "龍" not in terms
+	assert "龍" not in text
+	assert "龙兽" in terms
+	assert _body_terms(vocab) is _body_terms(vocab)
 
 
 def test_repeat_inside_one_window_does_not_pass_a_long_text() -> None:
@@ -239,6 +257,7 @@ def test_shipped_vocabulary_skips_generic_animals() -> None:
 	assert "龙棒" in terms
 	assert "龙穴" in terms
 	assert "虎穴" in terms
+	assert all("龍" not in needle and "獣" not in needle and "獸" not in needle for needle in terms)
 	assert "龙头" not in terms
 	assert "龙尾" not in terms
 	assert "马尾" not in terms
