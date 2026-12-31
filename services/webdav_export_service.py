@@ -1,4 +1,4 @@
-"""WebDAV 合集导出：从长期区按年份 / 半年 / 月份并发下载并打包成 zip。
+"""WebDAV 合集导出：从长期区按年份 / 半年 / 季度 / 月份并发下载并打包成 zip。
 
 供 `services/pack_service.py`（Bot `/pack`）与 `script/webdav_export.py`（本地 CLI）共用，
 不依赖 `telegram` 或 `script`。
@@ -31,8 +31,11 @@ DEFAULT_CONCURRENCY = 4
 logger = logging.getLogger(__name__)
 
 
-def month_range(half: int | None) -> list[int]:
-	"""半年度 1 / 2 对应 1~6 / 7~12 月；None 表示全年。"""
+def month_range(half: int | None, quarter: int | None = None) -> list[int]:
+	"""季度 1~4 各 3 个月；半年 1 / 2 对应 1~6 / 7~12 月；都没有则全年。"""
+	if quarter is not None:
+		start = (quarter - 1) * 3 + 1
+		return [start, start + 1, start + 2]
 	if half == 1:
 		return list(range(1, 7))
 	if half == 2:
@@ -42,18 +45,24 @@ def month_range(half: int | None) -> list[int]:
 
 def collection_name(
 	year: int, half: int | None, month: int | None = None,
+	quarter: int | None = None,
 ) -> str:
-	"""合集名：2026、2026H1、2026H2、202601。"""
+	"""合集名：2026、2026H1、2026H2、2026S1、202601。"""
 	if month is not None:
 		return f"{year:04d}{month:02d}"
+	if quarter is not None:
+		return f"{year}S{quarter}"
 	return f"{year}H{half}" if half else str(year)
 
 
-def months_for(half: int | None, month: int | None = None) -> list[int]:
-	"""导出月份：指定月份只导出该月，否则按半年 / 全年展开。"""
+def months_for(
+	half: int | None, month: int | None = None,
+	quarter: int | None = None,
+) -> list[int]:
+	"""导出月份：单月最优先，其次季度，否则按半年 / 全年展开。"""
 	if month is not None:
 		return [month]
-	return month_range(half)
+	return month_range(half, quarter)
 
 
 def build_config() -> WebDAVConfig | None:
@@ -90,6 +99,7 @@ async def export(
 	out_dir: str | Path = DEFAULT_OUT,
 	*,
 	month: int | None = None,
+	quarter: int | None = None,
 	no_zip: bool = False,
 	force: bool = False,
 	concurrency: int = DEFAULT_CONCURRENCY,
@@ -97,7 +107,7 @@ async def export(
 	config: WebDAVConfig | None = None,
 	client_factory: Callable[[WebDAVConfig], WebDAVClient] = WebDAVClient,
 ) -> ExportResult:
-	"""下载指定年份/半年的文件，按半年（或全年）打包。
+	"""下载指定年份的文件，按全年 / 半年 / 季度 / 单月打包。
 
 	默认行为是「续跑」：已完整的文件跳过，残留的 ``.part`` 由
 	``WebDAVClient.download`` 用 Range 接着下；只有 ``force=True`` 才会
@@ -111,7 +121,7 @@ async def export(
 	if cfg is None:
 		raise RuntimeError("未配置 WEBDAV_BASEURL，先在 .env 里配置网盘")
 
-	name = collection_name(year, half, month)
+	name = collection_name(year, half, month, quarter)
 	folder = Path(out_dir) / name
 	if force:
 		if folder.is_dir():
@@ -150,7 +160,7 @@ async def export(
 
 	tasks: list[asyncio.Task] = []
 	try:
-		for current_month in months_for(half, month):
+		for current_month in months_for(half, month, quarter):
 			month_path = cfg.remote(
 				f"{year:04d}", f"{current_month:02d}",
 				category=WEBDAV_OFFICIAL_DIR)

@@ -1,13 +1,14 @@
-"""本地导出 CLI：从 WebDAV 下载年度 / 半年度文件并打包成合集。
+"""本地导出 CLI：从 WebDAV 下载年度 / 半年度 / 季度 / 单月文件并打包成合集。
 
 只在本地运行，不经过 Bot，也不 import telegram：
 
-	python script/webdav_export.py --year 2026 --half 1   # 上半年 1~6 月
-	python script/webdav_export.py --year 2026 --half 2   # 下半年 7~12 月
-	python script/webdav_export.py --year 2026            # 全年 1~12 月
-	python script/webdav_export.py --year 2026 --month 1  # 只 1 月
+	python script/webdav_export.py --year 2026 --half 1      # 上半年 1~6 月
+	python script/webdav_export.py --year 2026 --half 2      # 下半年 7~12 月
+	python script/webdav_export.py --year 2026 --quarter 1   # 第 1 季度 1~3 月
+	python script/webdav_export.py --year 2026               # 全年 1~12 月
+	python script/webdav_export.py --year 2026 --month 1     # 只 1 月
 
-默认输出到 ``files/export/<年份><半年/全年>.zip``，目录为同名文件夹。
+默认输出到 ``files/export/<合集名>.zip``，目录为同名文件夹。
 核心导出能力在 ``services/webdav_export_service.py``，这里只保留 CLI 解析与输出。
 """
 
@@ -50,11 +51,14 @@ __all__ = [
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 	parser = argparse.ArgumentParser(
-		description="从 WebDAV 下载年度 / 半年度文件并打包合集")
+		description="从 WebDAV 下载年度 / 半年度 / 季度 / 单月文件并打包合集")
 	parser.add_argument("--year", type=int, required=True, help="年份，如 2026")
 	parser.add_argument(
 		"--half", type=int, choices=(1, 2), default=None,
 		help="1=上半年（1~6 月），2=下半年（7~12 月）；省略=全年")
+	parser.add_argument(
+		"--quarter", type=int, choices=(1, 2, 3, 4), default=None,
+		help="1~4=该季度（各 3 个月）；与 --half、--month 互斥")
 	parser.add_argument(
 		"--out", type=Path, default=DEFAULT_OUT, help="输出目录")
 	parser.add_argument(
@@ -69,8 +73,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 		"--month", type=int, choices=range(1, 13), default=None,
 		help="只导出该月（1~12）；与 --half 互斥")
 	args = parser.parse_args(argv)
-	if args.half is not None and args.month is not None:
-		parser.error("--half 与 --month 不能同时使用")
+	chosen = [
+		name for name in ("half", "quarter", "month")
+		if getattr(args, name) is not None
+	]
+	if len(chosen) > 1:
+		parser.error("--half、--quarter、--month 只能选一个")
 	return args
 
 
@@ -79,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
 	try:
 		result = asyncio.run(export(
 			args.year, args.half, args.out,
-			month=args.month,
+			month=args.month, quarter=args.quarter,
 			no_zip=args.no_zip, force=args.force,
 			concurrency=args.concurrency,
 		))
