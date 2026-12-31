@@ -24,6 +24,7 @@ from handlers.telegram.request import RetryingHTTPXRequest
 from config import *
 from infra.http import close_http
 from services.cache_service import install_fetch_cache
+from services.download_service import refund_interrupted_author_packs
 from services.packaging import clear_work_root
 from services.tag_service import check_vocabulary, install_tag_archive
 
@@ -62,9 +63,11 @@ def setup_logging() -> None:
 
 
 async def post_init(application: Application) -> None:
-	"""启动时设置普通用户 / 群聊 / 管理员专属命令菜单 + 检查中转频道权限 + 恢复自动私密分享待办。"""
+	"""启动时设置命令菜单、检查中转频道权限、退回中断的作者打包次数、恢复自动私密分享待办。"""
 	await setup_bot_commands(application.bot)
 	await check_transit_rights(application)
+	# 限流和账号轮换都在本进程。打包不续跑，只把当天没标完成的扣次退回。
+	refund_interrupted_author_packs()
 	resume_auto_shares(application)
 
 
