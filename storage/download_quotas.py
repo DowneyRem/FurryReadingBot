@@ -5,7 +5,8 @@
 	"42": {
 		"date": "2026-12-15",
 		"used": 1,
-		"bonus": 2
+		"bonus": 2,
+		"pending": 0
 	}
 
 产品语义：
@@ -17,6 +18,9 @@
   - 会员状态是**读时输入**：上限每次按「当前是否会员 + 当天 bonus」现算，不写进记录，
     会员到期 / 被扣减当天上限立即回落；
   - 只保留当天的用户记录，跨天读盘 / 读写时自动清掉旧记录；
+  - 消费先记一笔未完成（``pending``）。文件已经交给用户后 ``complete`` 清掉这笔标记，已扣次数留下；
+    失败或取消走 ``refund``，次数和标记一起退回。启动时把当天仍未完成的扣次退回，不续跑打包；
+  - 旧记录没有 ``pending`` 时按 0 读，不把升级前已经扣下的次数退回；
   - 消费 / 退款都在进程内锁里完成，并发下载不会超出额度。
 """
 
@@ -81,6 +85,8 @@ class DownloadQuotaStore(JsonStore):
 			date=day,
 			used=max(0, to_int(info.get("used"))),
 			bonus=max(0, to_int(info.get("bonus"))),
+			# 旧文件没有这个字段：按已经完成处理，避免升级后把当天已扣次数全部退回
+			pending=max(0, to_int(info.get("pending"))),
 		)
 
 	def _prune(self) -> None:
@@ -115,11 +121,13 @@ class DownloadQuotaStore(JsonStore):
 			entry = self._items.get(str(user_id))
 			used = max(0, to_int(entry.used)) if entry else 0
 			bonus = max(0, to_int(entry.bonus)) if entry else 0
+			pending = max(0, to_int(entry.pending)) if entry else 0
 			limit = self.limit_for(bonus, is_member=is_member)
 			return JsonDict(
 				date=self._today_key(),
 				used=used,
 				bonus=bonus,
+				pending=pending,
 				limit=limit,
 				remaining=max(0, limit - used),
 			)
@@ -129,8 +137,16 @@ class DownloadQuotaStore(JsonStore):
 
 	# ----- 写 -----
 
+	def _record(self, *, used: int, bonus: int, pending: int) -> JsonDict:
+		return JsonDict(
+			date=self._today_key(),
+			used=used,
+			bonus=bonus,
+			pending=max(0, pending),
+		)
+
 	def consume(self, user_id: str | int, *, is_member: bool = False) -> bool:
-		"""扣一次下载作者额度；额度不足返回 False（不写盘）。"""
+		"""扣一次下载作者额度，并记成未完成。额度不足返回 False（不写盘）。"""
 		with self._lock:
 			self._maybe_reload()
 			self._prune()
@@ -138,19 +154,35 @@ class DownloadQuotaStore(JsonStore):
 			entry = self._items.get(key)
 			used = max(0, to_int(entry.used)) if entry else 0
 			bonus = max(0, to_int(entry.bonus)) if entry else 0
+			pending = max(0, to_int(entry.pending)) if entry else 0
 			limit = self.limit_for(bonus, is_member=is_member)
 			if used >= limit:
 				return False
-			self._items[key] = JsonDict(
-				date=self._today_key(),
-				used=used + 1,
-				bonus=bonus,
-			)
+			self._items[key] = self._record(
+				used=used + 1, bonus=bonus, pending=pending + 1)
 			self._persist()
 			return True
 
+	def complete(self, user_id: str | int) -> None:
+		"""这一次打包已经交给用户：去掉未完成标记，已扣次数保留。"""
+		with self._lock:
+			self._maybe_reload()
+			self._prune()
+			key = str(user_id)
+			entry = self._items.get(key)
+			if not entry:
+				return
+			pending = max(0, to_int(entry.pending))
+			if pending <= 0:
+				return
+			entry["pending"] = pending - 1
+			self._persist()
+
 	def refund(self, user_id: str | int) -> None:
-		"""下载失败时归还一次额度；无记录或已是 0 时不写盘。"""
+		"""下载失败时归还一次额度；无记录或已是 0 时不写盘。
+
+		对应的未完成标记一并清掉，避免启动时再退一次。
+		"""
 		with self._lock:
 			self._maybe_reload()
 			self._prune()
@@ -161,8 +193,35 @@ class DownloadQuotaStore(JsonStore):
 			used = max(0, to_int(entry.used))
 			if used <= 0:
 				return
+			pending = max(0, to_int(entry.pending))
 			entry["used"] = used - 1
+			if pending > 0:
+				entry["pending"] = pending - 1
 			self._persist()
+
+	def refund_unfinished(self) -> int:
+		"""把当天还没标完成的扣次退回。返回退回的次数。
+
+		只处理今天的记录。没有 ``pending`` 的旧记录不退。不续跑打包。
+		"""
+		with self._lock:
+			self._maybe_reload()
+			self._prune()
+			returned = 0
+			changed = False
+			for entry in self._items.values():
+				pending = max(0, to_int(entry.pending))
+				if pending <= 0:
+					continue
+				used = max(0, to_int(entry.used))
+				give = min(pending, used)
+				entry["used"] = used - give
+				entry["pending"] = 0
+				returned += give
+				changed = True
+			if changed:
+				self._persist()
+			return returned
 
 	def add_share_bonus(self, user_id: str | int, *, is_member: bool = False) -> int:
 		"""公开分享成功：当天奖励按 share_bonus 增加；已达上限时不写盘。返回更新后的当天上限。"""
@@ -173,6 +232,7 @@ class DownloadQuotaStore(JsonStore):
 			entry = self._items.get(key)
 			used = max(0, to_int(entry.used)) if entry else 0
 			bonus = max(0, to_int(entry.bonus)) if entry else 0
+			pending = max(0, to_int(entry.pending)) if entry else 0
 			cap = (
 				self.member_max_limit
 				if is_member and self.member_max_limit > 0
@@ -184,11 +244,8 @@ class DownloadQuotaStore(JsonStore):
 			next_limit = self.limit_for(next_bonus, is_member=is_member)
 			if next_limit <= limit:
 				return limit
-			self._items[key] = JsonDict(
-				date=self._today_key(),
-				used=used,
-				bonus=next_bonus,
-			)
+			self._items[key] = self._record(
+				used=used, bonus=next_bonus, pending=pending)
 			self._persist()
 			return next_limit
 
