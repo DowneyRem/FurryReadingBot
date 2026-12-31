@@ -10,6 +10,7 @@ from policy.author import (
 	AuthorPolicy,
 	AuthorStatus,
 )
+from policy.content import body_suggests_furry
 from policy.scoring import calculate_score
 
 __all__ = [
@@ -19,6 +20,6 @@ __all__ = [
 	"AuthorPolicy",
 	"AuthorStatus",
 	"is_admin_status",
-	
+	"body_suggests_furry",
 	"calculate_score",
 ]
