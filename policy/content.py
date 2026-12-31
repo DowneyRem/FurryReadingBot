@@ -185,6 +185,10 @@ def _collect_body_terms(vocab: Vocabulary) -> dict[str, BodyTerm]:
 		tier = _term_tier(item.needle)
 		if tier is None or item.needle in _BLOCKED_TERMS:
 			continue
+		if item.origin == "suffix":
+			rec = vocab.tags.get(item.tag)
+			if isinstance(rec, dict) and not _body_flag(rec, "body_suffix"):
+				continue
 		found.setdefault(
 			item.needle,
 			BodyTerm(item.needle, tier, item.origin, item.tag, item.source),
@@ -199,7 +203,11 @@ def _collect_body_terms(vocab: Vocabulary) -> dict[str, BodyTerm]:
 			stem = normalize(alias)
 			if not _cjk_stem(stem) or stem.endswith("人"):
 				continue
-			for word, origin in _expansions(stem):
+			for word, origin in _expansions(
+				stem,
+				prefix=_body_flag(rec, "body_prefix"),
+				suffix=_body_flag(rec, "body_suffix"),
+			):
 				if word in found or word in _BLOCKED_TERMS or len(word) < 2:
 					continue
 				found[word] = BodyTerm(word, _term_tier(word) or "race", origin, name, stem)
@@ -227,15 +235,27 @@ def _cjk_stem(surface: str) -> bool:
 	return 1 <= len(surface) <= 3 and all("\u4e00" <= char <= "\u9fff" for char in surface)
 
 
-def _expansions(stem: str) -> list[tuple[str, str]]:
+def _body_flag(rec: dict, field: str) -> bool:
+	"""标签上的正文展开开关。省略视为开。"""
+	value = rec.get(field)
+	return True if value is None else value is True
+
+
+def _expansions(
+	stem: str,
+	*,
+	prefix: bool = True,
+	suffix: bool = True,
+) -> list[tuple[str, str]]:
 	hant = any(char in _HANT_CHARS for char in stem)
 	jp = "獣" in stem or "竜" in stem
 	prefixes = _SHARED_PREFIXES + (_HANT_PREFIXES if hant else _HANS_PREFIXES)
 	suffixes = _JP_SUFFIXES if jp else (_HANT_SUFFIXES if hant else _HANS_SUFFIXES)
 	words: list[tuple[str, str]] = []
-	if stem not in _LATEX_STEMS:
+	if prefix and stem not in _LATEX_STEMS:
 		words.extend((prefix + stem, "prefix") for prefix in prefixes)
-	words.extend((stem + suffix, "suffix") for suffix in suffixes + _BODY_SUFFIXES)
+	if suffix:
+		words.extend((stem + suffix, "suffix") for suffix in suffixes + _BODY_SUFFIXES)
 	# 龙龙这种叠字不是动物名。老虎、狐狸这种两个字以上的才收。
 	if len(stem) >= 2 and len(set(stem)) > 1:
 		words.append((stem, "name"))
