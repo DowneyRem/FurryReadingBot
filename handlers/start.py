@@ -34,7 +34,7 @@ ADMIN_COMMANDS = (
 	"/review - 推送待审核申请",
 	"/sync [data|linpx] - 同步运行数据",
 	"/notice <内容> - 向所有用户发送公告",
-	"/pack [26|26H1|2601] - 打包小说合集",
+	"/pack [26|26H1|26S1|2601] - 打包小说合集",
 	"",
 	"/furryadd <主页链接/ID> - 添加兽人作者",
 	"/blackadd <主页链接/ID> - 下架指定作者",

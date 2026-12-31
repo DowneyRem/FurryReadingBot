@@ -151,15 +151,27 @@ def check_furry_keyboard(link: str) -> InlineKeyboardMarkup:
 
 
 def pack_period_keyboard(year: int) -> InlineKeyboardMarkup:
-	"""`/pack` 无参数时的三个时间段按钮；年份固定为当前年。"""
+	"""`/pack` 无参数时的时间段按钮；年份固定为当前年。
+
+	第一行全年和两个半年，第二行四个季度，按钮文字就是合集名。
+	"""
 	return InlineKeyboardMarkup(
 		[[
 			InlineKeyboardButton(
-				text=f"📦 {year} 全年", callback_data=f"pk;{year}"),
+				text=str(year), callback_data=f"pk;{year}"),
 			InlineKeyboardButton(
-				text=f"📦 {year} 上半年", callback_data=f"pk;{year}H1"),
+				text=f"{year}H1", callback_data=f"pk;{year}H1"),
 			InlineKeyboardButton(
-				text=f"📦 {year} 下半年", callback_data=f"pk;{year}H2"),
+				text=f"{year}H2", callback_data=f"pk;{year}H2"),
+		], [
+			InlineKeyboardButton(
+				text=f"{year}S1", callback_data=f"pk;{year}S1"),
+			InlineKeyboardButton(
+				text=f"{year}S2", callback_data=f"pk;{year}S2"),
+			InlineKeyboardButton(
+				text=f"{year}S3", callback_data=f"pk;{year}S3"),
+			InlineKeyboardButton(
+				text=f"{year}S4", callback_data=f"pk;{year}S4"),
 		]]
 	)
 

@@ -78,7 +78,7 @@ HANDLERS = {
 	# 中转频道核验兽人小说：cfy 放行到兽人小说频道，cfn 不通过并结掉卡片
 	"cfy": share_transit_approve,
 	"cfn": share_transit_reject,
-	# 管理员打包 WebDAV 合集：pk;2026 / pk;2026H1 / pk;2026H2
+	# 管理员打包 WebDAV 合集：pk;2026 / pk;2026H1 / pk;2026S1 / pk;202601
 	"pk": pack_period,
 	# 公告确认 / 取消
 	"ncy": notice_confirm,

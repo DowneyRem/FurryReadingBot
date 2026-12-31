@@ -19,7 +19,7 @@ async def pack_period(
 	update: Update, context: ContextTypes.DEFAULT_TYPE,
 	*, data: str,
 ) -> None:
-	"""pk;2026 / pk;2026H1 / pk;2026H2：仅管理员。"""
+	"""pk;2026 / pk;2026H1 / pk;2026S1 / pk;202601：仅管理员。"""
 	query = update.callback_query
 	user = update.effective_user
 	if query is None or user is None:
